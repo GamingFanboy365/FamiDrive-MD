@@ -177,6 +177,10 @@ ppuNmiFlag	ds.w 1;equ -4
 ppuStatus	ds.w 1;equ -2
 vdpHintSp0	ds.w 1
 FamiMdVint	ds.w 1
+		if CODE_6000
+m40IrqOn	ds.w 1			; mapper 40: 1 while its IRQ counter runs (translated code's
+					; NMI checks see it: tst.l FamiMdVint, rcNmiDue)
+		endif
 FamiPPUVint	ds.w 1
 ppuChrRam	ds.w 1			; 1 - pattern tables are CHR-RAM
 vdpScrlX	ds.l 1
@@ -245,6 +249,9 @@ chrDmaHead	ds.w 1			; MMC3: the first MD tiles queued for VRAM (RAM_Fami_ChrDma)
 chrDmaTail	ds.w 1			; and where the next go
 nmiCredit	ds.w 1			; recompiled code: VBlanks not yet answered by an NMI (rcNmi)
 nmiWaitDue	ds.w 1			; and 1: one is due where the game waits for it (rcNmiWait)
+		if CODE_6000
+m40IrqOnW	ds.w 1			; m40IrqOn again, for the checks in loops that wait (tst.l nmiWaitDue)
+		endif
 nmiHold		ds.w 1			; 1: the game took its last NMI waiting for it
 chrSlotPtr	ds.l 8			; MMC3: the CHR-ROM data each 1 KB of the pattern tables shows,
 chrStale	ds.w 1			; and those a3's copy is out of date for (bits 0-7, chrSync)
@@ -337,9 +344,10 @@ splitVarsEnd	equ *
 ; the RAM MMC3 games use for their split
 		if CODE_6000
 		struct RAM_Fami_Split-RAM_Fami_Emu
-m40IrqOn	ds.w 1			; 1: the counter runs
-m40IrqLine	ds.w 1			; from this line (ppuClock: since the MD's VBlank began)
+m40IrqLine	ds.w 1			; the counter runs from this line (ppuClock: since the MD's VBlank began)
 m40Split	ds.w 1			; 1: its handler is yet to write $2000 or $2005 (m40SplitLine)
+m40InIrq	ds.w 1			; 1: in its handler (mos_RTI, rcRti: its RTI isn't the NMI handler's)
+m40Taking	ds.w 1			; 1: rcNmiDue takes it (not an NMI)
 		finish
 		endif
 sprTable2	equ vdpSprData2-vdpSprData
@@ -972,7 +980,10 @@ Fami_LoadRom:
 		lea	($C00000).l,a6
 		move.w	#$FFFF,m40IrqLine(a3)	; (no IRQ: the counter held at 0)
 		clr.w	m40IrqOn(a3)
+		clr.w	m40IrqOnW(a3)
 		clr.w	m40Split(a3)
+		clr.w	m40InIrq(a3)
+		clr.w	m40Taking(a3)
 		else
 		moveq	#0,d7
 		move.w	#$2000/4-1,d1
@@ -1490,6 +1501,20 @@ doVint:
 
 		if CODE_6000
 ; ------------------------------------------------
+; Mapper 40's IRQ is taken (m40IrqCheck, rcM40Irq): the counter stops,
+; and its handler's $2000 and $2005 writes are a split, as after sprite
+; 0's hit (hsChoose), from line 32 (m40SplitLine); its RTI is its own
+; (m40InIrq)
+m40IrqTaken:
+		clr.w	m40IrqOn(a4)
+		clr.w	m40IrqOnW(a4)
+		move.w	#2,ppuSp0State(a4)
+		move.w	hsCurN(a4),hsHitN(a4)
+		move.w	#1,m40Split(a4)
+		move.w	#1,m40InIrq(a4)
+		rts
+
+; ------------------------------------------------
 ; Mapper 40's IRQ (from emuLoop, while its counter runs): due 4096 CPU
 ; cycles after the write that started it, 36 lines (m40IrqLine, by
 ; the V counter: ppuClock), if the I flag lets it in. The counter
@@ -1504,10 +1529,7 @@ m40IrqCheck:
 .since:
 		cmpi.w	#36,d5
 		bcs.w	emuVint
-		clr.w	m40IrqOn(a4)
-		move.w	#2,ppuSp0State(a4)	; its writes are splits, as after
-		move.w	hsCurN(a4),hsHitN(a4)	; sprite 0's hit (hsChoose), from
-		move.w	#1,m40Split(a4)		; line 32 (m40SplitLine)
+		bsr.w	m40IrqTaken
 		bsr	famiGetP		; push the PC and P (B clear), as doVint
 		move.b	d5,d7
 		andi.b	#$EF,d7

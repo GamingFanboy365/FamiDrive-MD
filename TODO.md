@@ -151,13 +151,11 @@ finished in #1 to #6.
   MMC3's), a fill mode and an extended attribute mode in its own RAM, a
   multiplier, and two more pulse channels. What Castlevania III uses of it
   has to be found first.
-- [ ] **Mapper 40, recompiled.** Super Mario Bros. 2 (Japan)'s conversion runs
-  interpreted (`mapper40Write`, `m40IrqCheck`, `m40SplitLine`, `pcGo`, `pcOf`),
-  at 6-8 game frames per second. `tools/recomp6502.py` refuses the mapper:
-  it would need the bank at `$C000` switched by `$E000`-`$FFFF` writes, and
-  code at `$6000`-`$7FFF` (bank 6, where much of the game is) translated and
-  reached through `rcDispatch`, and the IRQ checked where translated code
-  looks for an NMI.
+- [ ] **Mapper 40: the bank at `$C000`'s code.** `tools/recomp6502.py`
+  translates the fixed banks' code (`$6000`-`$BFFF` and `$E000`-`$FFFF`, one
+  `rcTable` from `$6000`), but the switched bank's at `$C000`-`$DFFF` is
+  interpreted: about 3% of Super Mario Bros. 2's time in World 1-1. Other
+  worlds may switch there more (only World 1-1 was tried).
 - [ ] **Mapper 71's one-screen mirroring.** The BF9097 board's `$9000`-`$9FFF`
   register (Fire Hawk) is ignored (`mapper71Write`): the planes only show
   horizontal or vertical mirroring (`ppuSetMirror`).

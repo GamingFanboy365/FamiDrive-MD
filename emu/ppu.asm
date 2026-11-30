@@ -1482,7 +1482,11 @@ chrLoadBg:
 ; ----------------------------------------------------------------
 
 chrRefresh:
+		if CODE_6000			; (mapper 40's FPS build: AS's first
+		bsr.w	chrToBg			; pass takes this as too far)
+		else
 		bsr.s	chrToBg
+		endif
 		bra.s	chrToSprites
 
 ; Into the BG set, if they're in its table

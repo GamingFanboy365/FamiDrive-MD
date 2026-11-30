@@ -583,11 +583,13 @@ mapper40Write:
 		emuNext
 .irq_off:
 		clr.w	m40IrqOn(a4)
+		clr.w	m40IrqOnW(a4)
 		emuNext
 .irq_on:
 		bsr.w	ppuClock
 		move.w	d5,m40IrqLine(a4)
 		move.w	#1,m40IrqOn(a4)
+		move.w	#1,m40IrqOnW(a4)
 		if RECOMP=0
 		move.l	#emuLoop,(RAM_EmuLoop+2).l	; (the loop looks at it: m40IrqCheck)
 		endif
@@ -913,7 +915,7 @@ prgSwitch:
 		addi.l	#PRG_IMAGES,d6
 		cmpa.l	d6,a1			; there already (games often pick
 		beq.s	.done			; the bank they're in)
-		if RECOMP
+		if RECOMP&&(CODE_6000=0)
 		lsl.w	#2,d5			; the bank's code (emu/recomp.asm)
 		lea	(rcBankTables).l,a5
 		move.l	(a5,d5.w),rcCurTable(a4)

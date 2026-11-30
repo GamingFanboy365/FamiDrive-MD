@@ -2274,6 +2274,13 @@ mos_ROR_absx:
 ; ----------------------------------------------------------------
 
 mos_RTI:
+		if CODE_6000
+		tst.w	m40InIrq(a4)		; mapper 40's IRQ handler's RTI (in the
+		beq.s	.not_m40		; NMI handler: not that one's)
+		clr.w	m40InIrq(a4)
+		bra.w	.nonint
+.not_m40:
+		endif
 		tst.w	cpuFamiVint(a4)
 		if RECOMP
 		beq.s	.nonint
