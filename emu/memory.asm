@@ -358,6 +358,9 @@ wrTo_RAM:
 ; ----------------------------------------------------------------
 
 wrTo_WRAM:
+		if CODE_6000			; (mapper 40: PRG-ROM there)
+		emuNext
+		endif
 		tst.w	cpuWram(a4)
 		beq.w	wrTo_APU
 		lsl.w	#8,d6
@@ -386,6 +389,10 @@ wrTo_PRG:
 		beq.w	mmc3Write
 		cmpi.w	#71-4,d5
 		beq.s	mapper71Write
+		if CODE_6000
+		cmpi.w	#40-4,d5
+		beq.w	mapper40Write
+		endif
 		emuNext
 
 ; --------------------------------------------------------
@@ -547,6 +554,44 @@ mmc1Write:
 		lea	(errStrMmc1Prg).l,a0
 		jmp	(MD_ShowError).l
 		endif
+		endif
+
+		if CODE_6000
+; --------------------------------------------------------
+; Mapper $28 (40), NTDEC 2722: the cartridge conversions of the
+; Famicom Disk System's Super Mario Bros. 2. 8 KB banks: 6 at $6000
+; (RAM_Fami_WRAM, copied there at startup), 4 at $8000, 5 at $A000,
+; the bank a write to $E000-$FFFF picks at $C000 (PRG_IMAGES: one for
+; each), 7 at $E000. A write to $A000-$BFFF starts a counter of CPU
+; cycles, which asks for an IRQ at 4096 (m40IrqCheck); one to $8000-
+; $9FFF stops it, back to 0, and takes the IRQ back.
+; --------------------------------------------------------
+
+mapper40Write:
+		move.b	d6,d5
+		andi.b	#$E0,d5
+		cmpi.b	#$A0,d5
+		bcs.s	.irq_off
+		beq.s	.irq_on
+		cmpi.b	#$E0,d5
+		bne.s	.done
+		moveq	#0,d5			; $E000-$FFFF: the bank at $C000
+		move.b	d7,d5
+		andi.b	#7,d5
+		bsr.w	prgSwitch
+.done:
+		emuNext
+.irq_off:
+		clr.w	m40IrqOn(a4)
+		emuNext
+.irq_on:
+		bsr.w	ppuClock
+		move.w	d5,m40IrqLine(a4)
+		move.w	#1,m40IrqOn(a4)
+		if RECOMP=0
+		move.l	#emuLoop,(RAM_EmuLoop+2).l	; (the loop looks at it: m40IrqCheck)
+		endif
+		emuNext
 		endif
 
 ; --------------------------------------------------------

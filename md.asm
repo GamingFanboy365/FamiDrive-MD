@@ -20,7 +20,8 @@ PALETTE		equ 0			; 1: the NES palette of out/palette.asm (build.sh --palette)
 		include	"system/md/const.asm"	; RAM / Variables are here
 		include	"system/md/map.asm"	; Genesis hardware map
 		include	"out/nes_info.asm"	; the NES ROM's mapper and PRG size (tools/nesinfo.py)
-PRG_BANKED	equ (NES_MAPPER=1)||(NES_MAPPER=2)||(NES_MAPPER=4)||(NES_MAPPER=71)	; PRG-ROM in 16 KB banks: PRG_IMAGES
+PRG_BANKED	equ (NES_MAPPER=1)||(NES_MAPPER=2)||(NES_MAPPER=4)||(NES_MAPPER=40)||(NES_MAPPER=71)	; PRG-ROM in 16 KB banks: PRG_IMAGES
+CODE_6000	equ NES_MAPPER=40		; mapper 40: PRG-ROM at $6000-$7FFF, with code (RAM_Fami_WRAM, pcGo, pcOf)
 CHR_BANKED	equ ((NES_MAPPER=1)||(NES_MAPPER=4))&&(NES_CHR8<>0)	; CHR-ROM in banks: MD tiles made with the ROM (CHR_MD, chrUpdate)
 MMC1_32K	equ (NES_MAPPER=1)&&(NES_MMC1_32K<>0)	; MMC1 in its PRG modes 0-1: PRG_IMAGES are its 32 KB banks
 PRG_8K		equ (NES_MAPPER=4)&&((NES_MMC3_PRG1<>0)||(NES_MMC3_PRG8<>0))	; MMC3, R6's and R7's 8 KB banks apart: PRG_FRAMES
@@ -44,6 +45,9 @@ prgBank8Mask	equ prgBankMask*2+1	; and its 8 KB banks'
 		if MMC1_32K
 prgImages	equ NES_PRG16/2		; PRG_IMAGES: one for each 32 KB bank (MMC1_32K),
 prgImageMask	equ prgBankMask>>1
+		elseif NES_MAPPER=40
+prgImages	equ NES_PRG16*2		; for each 8 KB bank at $C000 (mapper 40),
+prgImageMask	equ prgBank8Mask
 		else
 prgImages	equ NES_PRG16		; or for each 16 KB bank at $8000
 prgImageMask	equ prgBankMask
@@ -326,6 +330,17 @@ splitVarsEnd	equ *
 		if splitVarsEnd>RAM_Fami_Split-RAM_Fami_Emu+$100
 		error "the split's variables run past RAM_Fami_Split's $100 bytes"
 		endif
+		endif
+
+; Mapper 40's IRQ (CODE_6000): 4096 CPU cycles after a write to
+; $A000-$BFFF turns it on (36 lines: mapper40Write, m40IrqCheck), in
+; the RAM MMC3 games use for their split
+		if CODE_6000
+		struct RAM_Fami_Split-RAM_Fami_Emu
+m40IrqOn	ds.w 1			; 1: the counter runs
+m40IrqLine	ds.w 1			; from this line (ppuClock: since the MD's VBlank began)
+m40Split	ds.w 1			; 1: its handler is yet to write $2000 or $2005 (m40SplitLine)
+		finish
 		endif
 sprTable2	equ vdpSprData2-vdpSprData
 
@@ -628,12 +643,14 @@ MD_Vint:
 		jsr	ppuClock			; when this began (see the end)
 		move.w	d5,-(sp)
 
-		tst.w	ppuNmiFlag(a4)			; no NMI (and not in the NMI handler,
-		bne.s	.nmi_on				; which turns it off while it runs):
-		tst.w	cpuFamiVint(a4)			; frames start at VBlank
-		bne.s	.nmi_on
-		jsr	ppuFrameStart
-.nmi_on:
+		if CODE_6000=0				; (mapper 40: Super Mario Bros. 2 runs
+		tst.w	ppuNmiFlag(a4)			; its frame's work with NMIs off, from
+		bne.s	.nmi_on				; one NMI to the next: its frames start
+		tst.w	cpuFamiVint(a4)			; at the NMI only)
+		bne.s	.nmi_on				; No NMI (and not in the NMI handler,
+		jsr	ppuFrameStart			; which turns it off while it runs):
+.nmi_on:						; frames start at VBlank
+		endif
 		tst.w	cpuFamiVint(a4)			; $2001 takes effect here, not
 		beq.s	.mask				; mid-screen, and not while the game
 		cmpi.w	#2,ppuSp0State(a4)		; is in its VBlank work (in its NMI
@@ -867,6 +884,10 @@ Fami_LoadRom:
 		beq.s	.mapper_ok
 		cmpi.b	#4,d1
 		beq.s	.mapper_ok
+		if CODE_6000
+		cmpi.b	#40,d1
+		beq.s	.mapper_ok
+		endif
 		cmpi.b	#71,d1
 		beq.s	.mapper_ok
 		lea	(errStrMapper).l,a0
@@ -942,11 +963,23 @@ Fami_LoadRom:
 		endif
 		move.w	#1,cpuWram(a3)
 		lea	(RAM_Fami_WRAM).l,a5	; and PRG RAM, cleared
+		if CODE_6000
+		lea	(PRG_6000).l,a6		; (mapper 40: PRG-ROM's bank 6 there)
+		move.w	#$2000/4-1,d1
+.wram_rom:
+		move.l	(a6)+,(a5)+
+		dbf	d1,.wram_rom
+		lea	($C00000).l,a6
+		move.w	#$FFFF,m40IrqLine(a3)	; (no IRQ: the counter held at 0)
+		clr.w	m40IrqOn(a3)
+		clr.w	m40Split(a3)
+		else
 		moveq	#0,d7
 		move.w	#$2000/4-1,d1
 .clrwram:
 		move.l	d7,(a5)+
 		dbf	d1,.clrwram
+		endif
 		if CHR_BANKED
 		lea	(RAM_Fami_ChrCache).l,a5 ; no bank switches seen yet
 		moveq	#32-1,d1		; (chrUpdate)
@@ -1366,6 +1399,10 @@ emuLoop:
 		else
 		bne.s	famiVIntFar
 		endif
+		if CODE_6000
+		tst.w	m40IrqOn(a4)		; mapper 40's IRQ counter runs
+		bne.w	m40IrqCheck
+		endif
 emuVint:
 		clr.w	d4
 		move.b	(a0)+,d4
@@ -1382,6 +1419,12 @@ emuVint:
 ; Take the NMI (from famiVInt)
 doVint:
 		move.l	#emuVint,(RAM_EmuLoop+2).l
+		if CODE_6000
+		tst.w	m40IrqOn(a4)			; (mapper 40's IRQ counter runs:
+		beq.s	.no_m40				; emuLoop looks at it)
+		move.l	#emuLoop,(RAM_EmuLoop+2).l
+.no_m40:
+		endif
 		clr.b	(RAM_NmiVbls).w			; (MD_Vint: $2001)
 		if NMI_TAIL
 		tst.w	cpuFamiVint(a4)			; where the handler's RTI comes back
@@ -1406,11 +1449,17 @@ doVint:
 		move.b	d5,d7
 		andi.b	#$EF,d7
 		swap	d3
+		if CODE_6000
+		bsr.w	pcOf
+		else
 		move.l	a0,d4
 		sub.l	a1,d4
+		endif
 		move.b	d4,d5
 		lsr.w	#8,d4
+		if CODE_6000=0
 		or.b	#$80,d4
+		endif
 		move.b	d4,(a2,d3.w)
 		subq.b	#1,d3
 		move.b	d5,(a2,d3.w)
@@ -1426,6 +1475,9 @@ doVint:
 		move.b	1(a0),d6
 		lsl.w	#8,d6
 		move.b	(a0),d6
+		if CODE_6000
+		bsr.w	pcGo
+		else
 		and.w	#$7FFF,d6
 		if PRG_8K
 		bsr.w	prgPc
@@ -1433,7 +1485,54 @@ doVint:
 		movea.l	a1,a0
 		add.w	d6,a0
 		endif
+		endif
 		jmp	emuVint
+
+		if CODE_6000
+; ------------------------------------------------
+; Mapper 40's IRQ (from emuLoop, while its counter runs): due 4096 CPU
+; cycles after the write that started it, 36 lines (m40IrqLine, by
+; the V counter: ppuClock), if the I flag lets it in. The counter
+; stops at 4096 until a write to $8000-$9FFF; one IRQ is taken.
+m40IrqCheck:
+		tst.w	cpuModeIntDis(a4)
+		bne.w	emuVint
+		bsr.w	ppuClock
+		sub.w	m40IrqLine(a4),d5
+		bpl.s	.since
+		add.w	mdLines(a4),d5
+.since:
+		cmpi.w	#36,d5
+		bcs.w	emuVint
+		clr.w	m40IrqOn(a4)
+		move.w	#2,ppuSp0State(a4)	; its writes are splits, as after
+		move.w	hsCurN(a4),hsHitN(a4)	; sprite 0's hit (hsChoose), from
+		move.w	#1,m40Split(a4)		; line 32 (m40SplitLine)
+		bsr	famiGetP		; push the PC and P (B clear), as doVint
+		move.b	d5,d7
+		andi.b	#$EF,d7
+		swap	d3
+		bsr.w	pcOf
+		move.b	d4,d5
+		lsr.w	#8,d4
+		move.b	d4,(a2,d3.w)
+		subq.b	#1,d3
+		move.b	d5,(a2,d3.w)
+		subq.b	#1,d3
+		move.b	d7,(a2,d3.w)
+		subq.b	#1,d3
+		swap	d3
+		moveq	#0,d7
+		move.w	#1,cpuModeIntDis(a4)
+		movea.l	a1,a0			; and to the IRQ vector's address
+		move.w	#cpuIRQ,d6
+		adda.w	d6,a0
+		move.b	1(a0),d6
+		lsl.w	#8,d6
+		move.b	(a0),d6
+		bsr.w	pcGo
+		bra.w	emuVint
+		endif
 
 		include	"emu/memory.asm"	; CPU memory map
 		include	"emu/ppu.asm"		; PPU
@@ -1509,6 +1608,15 @@ PRG_IMAGES:
 prgImage	set 0
 		if MMC1_32K			; (MMC1's 32 KB banks as they are)
 		binclude "out/nes_rom.bin",$10,NES_PRG16*$4000
+		elseif NES_MAPPER=40		; (mapper 40: banks 4, 5, the one at
+		rept NES_PRG16*2		; $C000 and 7; bank 6 is at $6000)
+		binclude "out/nes_rom.bin",$10+4*$2000,$2000
+		binclude "out/nes_rom.bin",$10+5*$2000,$2000
+		binclude "out/nes_rom.bin",$10+prgImage*$2000,$2000
+		binclude "out/nes_rom.bin",$10+7*$2000,$2000
+prgImage	set prgImage+1
+		endm
+PRG_6000:	binclude "out/nes_rom.bin",$10+6*$2000,$2000
 		else
 		rept NES_PRG16
 		binclude "out/nes_rom.bin",$10+prgImage*$4000,$4000

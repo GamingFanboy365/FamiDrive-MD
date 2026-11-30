@@ -31,6 +31,13 @@ wrPPU_Table:	dc.w wrPPU_Ctrl-wrPPU_Table ; $2000
 ; ----------------------------------------------------------------
 
 wrPPU_Ctrl:
+		if CODE_6000
+		tst.w	m40Split(a4)
+		beq.s	.no_m40
+		bsr.w	m40SplitLine
+		move.w	#1,m40Split(a4)		; (and its $2005 X too)
+.no_m40:
+		endif
 		if MMC3_IRQ
 		tst.w	cpuInIrq(a4)		; in the IRQ handler: the VRAM
 		beq.s	.main			; increment (Code Name: Viper writes a
@@ -267,6 +274,12 @@ ppuMaskApply:
 ; -----------------------------------------------------------------
 
 wrPPU_Scroll:
+		if CODE_6000
+		tst.w	m40Split(a4)
+		beq.s	.no_m40
+		bsr.w	m40SplitLine
+.no_m40:
+		endif
 		if MMC3_IRQ
 		tst.w	cpuInIrq(a4)		; in the IRQ handler: below its line,
 		beq.s	.main			; where the window doesn't scroll (its
@@ -313,6 +326,37 @@ wrPPU_Scroll:
 		add.w	#$110,d4
 		move.w	d4,vdpScrlY(a4)
 		emuNext
+
+		if CODE_6000
+; ----------------------------------------------------------------
+; Mapper 40's IRQ handler (m40IrqCheck set m40Split): its $2000 write
+; and its first $2005 (the X) are on NES line 32, where Super Mario
+; Bros. 2's status bar ends on a NES (measured with Nestopia), one
+; split however long the code between takes: the frame's line count
+; (ppuLine, from vNmi) goes from here, as from sprite 0's hit
+; (rdPPU_Status). The IRQ comes 4096 cycles after the NMI handler
+; turns it on, and the handler waits some more, which take other times
+; here, interpreted or not.
+; ----------------------------------------------------------------
+
+m40SplitLine:
+		move.l	d5,-(sp)
+		clr.w	m40Split(a4)
+		bsr.w	ppuLine
+		subi.w	#31,d5			; lines past line 31 (the split shows from
+						; the next: 32)
+		add.w	vNmi(a4),d5
+		bpl.s	.not_before
+		add.w	mdLines(a4),d5
+.not_before:
+		cmp.w	mdLines(a4),d5
+		bcs.s	.in_frame
+		sub.w	mdLines(a4),d5
+.in_frame:
+		move.w	d5,vNmi(a4)
+		move.l	(sp)+,d5
+		rts
+		endif
 
 ; ----------------------------------------------------------------
 ; The horizontal scroll (ppuTX) changed

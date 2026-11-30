@@ -696,10 +696,16 @@ mos_BRK:
 		addq.l	#1,a0			; skip the padding byte
 		bsr.w	famiGetP		; P with B set
 		swap	d3			; push PC, P
+		if CODE_6000
+		bsr.w	pcOf
+		else
 		move.w	a0,d4
+		endif
 		move.b	d4,d6
 		lsr.w	#8,d4
+		if CODE_6000=0
 		or.b	#$80,d4
+		endif
 		move.b	d4,(a2,d3.w)
 		subq.b	#1,d3
 		move.b	d6,(a2,d3.w)
@@ -716,12 +722,16 @@ mos_BRK:
 		move.b	1(a5),d6
 		lsl.w	#8,d6
 		move.b	(a5),d6
+		if CODE_6000
+		bsr.w	pcGo
+		else
 		and.w	#$7FFF,d6
 		if PRG_8K
 		bsr.w	prgPc
 		else
 		movea.l	a1,a0
 		add.l	d6,a0
+		endif
 		endif
 		emuNext
 ; ----------------------------------------------------------------
@@ -1300,12 +1310,16 @@ mos_JMP_abs:
 		move.b	1(a0),d6
 		lsl.w	#8,d6
 		move.b	(a0),d6
+		if CODE_6000
+		bsr.w	pcGo
+		else
 		and.l	#$7FFF,d6
 		if PRG_8K
 		bsr.w	prgPc
 		else
 		movea.l a1,a0
 		add.l 	d6,a0
+		endif
 		endif
 		emuNext
 
@@ -1314,6 +1328,21 @@ mos_JMP_abs:
 ; ----------------------------------------------------------------
 
 mos_JMP_ind:
+		if CODE_6000			; (mapper 40: the pointer may be in
+		moveq	#0,d6			; PRG-ROM: SMB2's JMP ($DFFC))
+		move.b	1(a0),d6
+		lsl.w	#8,d6
+		move.b	(a0),d6
+		bsr.w	codeByte
+		move.b	d5,d4
+		addq.b	#1,d6			; (the high byte from the same page)
+		bsr.w	codeByte
+		lsl.w	#8,d5
+		move.b	d4,d5
+		move.w	d5,d6
+		bsr.w	pcGo
+		emuNext
+		endif
 		moveq	#0,d4
 		move.b	1(a0),d6
 		lsl.w	#8,d6
@@ -1331,12 +1360,16 @@ mos_JMP_ind:
 		adda	d6,a0
 		emuNext
 .to_rom:
+		if CODE_6000
+		bsr.w	pcGo
+		else
 		and.l	#$7FFF,d6
 		if PRG_8K
 		bsr.w	prgPc
 		else
 		movea.l a1,a0
 		add.l 	d6,a0
+		endif
 		endif
 		emuNext
 
@@ -1352,22 +1385,32 @@ mos_JSR:
 		move.b	d4,d6
 
 		swap	d3
+		if CODE_6000
+		bsr.w	pcOf
+		else
 		move.w	a0,d4
+		endif
 		move.b	d4,d5
 		lsr.w	#8,d4
+		if CODE_6000=0
 		or.b	#$80,d4
+		endif
 		move.b	d4,(a2,d3.w)
 		subq.b	#1,d3
 		move.b	d5,(a2,d3.w)
 		subq.b	#1,d3
 		swap	d3
 		
+		if CODE_6000
+		bsr.w	pcGo
+		else
 		and.l	#$7FFF,d6
 		if PRG_8K
 		bsr.w	prgPc
 		else
 		movea.l a1,a0
 		add.l 	d6,a0
+		endif
 		endif
 		emuNext
 ; ----------------------------------------------------------------
@@ -1928,6 +1971,73 @@ prgPc:
 		rts
 		endif
 
+		if CODE_6000
+; ----------------------------------------------------------------
+; Mapper 40 (CODE_6000): code at $6000-$7FFF too, in RAM_Fami_WRAM
+; (PRG-ROM's bank 6, copied there), and in NES RAM. pcGo: a0 for the
+; 6502 address d6.w (d6 changed); pcOf: the 6502 address a0 is at, in
+; d4.w.
+; ----------------------------------------------------------------
+
+pcGo:
+		cmpi.w	#$8000,d6
+		bcc.s	.rom
+		cmpi.w	#$6000,d6
+		bcs.s	.ram
+		andi.l	#$1FFF,d6
+		lea	(RAM_Fami_WRAM).l,a0
+		adda.l	d6,a0
+		rts
+.ram:
+		andi.l	#$7FF,d6
+		movea.l	a2,a0
+		adda.l	d6,a0
+		rts
+.rom:
+		andi.l	#$7FFF,d6
+		movea.l	a1,a0
+		adda.l	d6,a0
+		rts
+
+; codeByte: the byte at the 6502 address d6.w in RAM, PRG-ROM at
+; $6000-$7FFF or at $8000 on, in d5.b (uses a5)
+codeByte:
+		cmpi.w	#$8000,d6
+		bcc.s	.rom
+		cmpi.w	#$6000,d6
+		bcc.s	.wram
+		move.w	d6,d5
+		andi.w	#$7FF,d5
+		move.b	(a2,d5.w),d5
+		rts
+.wram:
+		move.w	d6,d5
+		andi.w	#$1FFF,d5
+		lea	(RAM_Fami_WRAM).l,a5
+		move.b	(a5,d5.w),d5
+		rts
+.rom:
+		move.w	d6,d5
+		andi.w	#$7FFF,d5
+		move.b	(a1,d5.w),d5
+		rts
+
+pcOf:
+		move.l	a0,d4
+		cmpi.l	#RAM_Fami_WRAM,d4	; (PRG_IMAGES are below RAM)
+		bcs.s	.rom
+		cmpi.l	#RAM_Fami_WRAM+$2000,d4
+		bcc.s	.ram
+		addi.w	#$6000,d4
+		rts
+.ram:
+		sub.l	a2,d4
+		rts
+.rom:
+		ori.w	#$8000,d4
+		rts
+		endif
+
 ; Build P in d5 (bits 5 and 4 set; clear bit 4 for NMI/IRQ)
 ; Uses: d5, a5
 famiGetP:
@@ -2183,12 +2293,16 @@ mos_RTI:
 		move.b	d4,d6
 		swap	d3
 		bsr	famiSetP
+		if CODE_6000
+		bsr.w	pcGo
+		else
 		and.l	#$7FFF,d6
 		if PRG_8K
 		bsr.w	prgPc
 		else
 		movea.l a1,a0
 		add.l 	d6,a0
+		endif
 		endif
 
 		subq.w	#1,cpuFamiVint(a4)	; of an NMI taken in the NMI handler
@@ -2271,12 +2385,16 @@ mos_RTI:
 		move.b	d4,d6
 		swap	d3
 		bsr	famiSetP
+		if CODE_6000
+		bsr.w	pcGo
+		else
 		and.l	#$7FFF,d6
 		if PRG_8K
 		bsr.w	prgPc
 		else
 		movea.l a1,a0
 		add.l 	d6,a0
+		endif
 		endif
 		if MMC3_IRQ
 		tst.w	cpuInIrq(a4)		; the IRQ handler's (MMC3_IRQ): the
@@ -2384,12 +2502,16 @@ mos_RTS:
 		bne.s	.tail			; after its RTI?
 .not_tail:
 		endif
+		if CODE_6000
+		bsr.w	pcGo
+		else
 		and.l	#$7FFF,d6
 		if PRG_8K
 		bsr.w	prgPc
 		else
 		movea.l a1,a0
 		add.l 	d6,a0
+		endif
 		endif
 		emuNext
 		if NMI_TAIL
