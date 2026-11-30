@@ -190,6 +190,13 @@ handheld's differences.
   stage where it's busy (60 where it's quiet, and on its title screen), its music at full
   speed; that stage is the only one tried. Interpreted, it runs at about 12, and its title
   screen misses some of its tiles
+- Mega Man 5 (MMC3) plays recompiled, at about 27-30 game frames per second in the jungle
+  stage with tigers (dips to 15-20 in busy parts), the only one tried. Its Capcom logo and stages
+  used to show the wrong nametable's rows, and about half the picture scrolled as Mega Man
+  moved. After Mega Man dies the stage shows white for a few seconds, where a NES fades to
+  black (TODO.md)
+- Castlevania II: Simon's Quest (MMC1) plays recompiled, at about 50-60 game frames per second
+  in its first town, the only part tried. Its top 7 lines showed the other nametable
 - Tiny Toon Adventures (MMC3) plays recompiled, at about 60 game frames per second in its first
   stage, the only one tried; the iris wipe when you lose a life closes in steps of 8 lines.
   Interpreted, it runs at a few frames per second
@@ -225,7 +232,8 @@ handheld's differences.
   recompiled, at 60 game frames per second in its first stage with a dip to about 53 now and
   then, as far as the jungle's wall sensors, the only part tried; its attract demos run at
   about 45-60 (both had their background tiles change from frame to frame before, and ran at
-  10-11; Contra then ran at 25-50, most of its objects' code interpreted)
+  10-11; Contra then ran at 25-50, most of its objects' code interpreted). Both showed only
+  the top halves of their 8x16 sprites before; their sprites now match a NES emulator's
 - Dig Dug (NROM) plays recompiled at full speed. As it starts, its title's screen showed half
   drawn for some frames; one such frame is left. Its NMI handler draws that screen with
   rendering off, which takes several frames here: the screen now goes off too from the second,

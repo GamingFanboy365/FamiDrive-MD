@@ -56,11 +56,7 @@ wrPPU_Ctrl:
 		moveq	#0,d6
 		move.b	d7,d6
 		cmp.w	ppuCtrlLast(a4),d6
-		if MMC3_IRQ
 		beq.w	.nt_x
-		else
-		beq.s	.nt_x
-		endif
 		move.w	d6,ppuCtrlLast(a4)
 
 	; NMI on/off
@@ -114,6 +110,18 @@ wrPPU_Ctrl:
 		beq.s	.no_reload		; and the screen showed either
 		bsr.w	chrBgSet
 .no_reload:
+
+	; The sprite size and 8x8 table: this game frame's sprite list goes
+	; by the ones set after its OAM DMA too (sprRemode)
+		move.w	ppuSprWide(a4),d4
+		bne.s	.spr_mode
+		moveq	#$40,d4
+		and.b	ppuChrBank+1(a4),d4
+.spr_mode:
+		cmp.w	sprMode(a4),d4
+		beq.s	.spr_same
+		jsr	(sprRemode).l
+.spr_same:
 
 	; PPU VRAM increment
 		moveq	#1,d6
@@ -320,11 +328,11 @@ wrPPU_Scroll:
 ; change starts a split at the line the NES would be on (ppuLine),
 ; unless it comes from $2006. Changes within 4 lines (the X, then
 ; $2000's nametable bit) make one split, and one within 4 lines of the
-; top's, before any split, is the top's too: Castlevania II sets $2005,
-; then $2000's nametable bit, at the end of its VBlank work, which here
-; takes until a few lines into the screen, and its top 7 lines showed
-; the other nametable. hsBuild turns them into the MD's line scroll
-; table.
+; top's, before any split or sprite 0 poll, is the top's too:
+; Castlevania II sets $2005, then $2000's nametable bit, at the end of
+; its VBlank work, which here takes until a few lines into the screen,
+; and its top 7 lines showed the other nametable. hsBuild turns them
+; into the MD's line scroll table.
 ;
 ; d6.w - 0: don't start a split
 ; Uses d4-d6, a5. Call with interrupts off.
@@ -351,8 +359,8 @@ ppuXChanged:
 		bsr.w	ppuLine
 		tst.w	hsCurN(a4)		; no split yet, and the top's set
 		bne.s	.not_top		; within 4 lines of now: the top's
-		tst.w	ppuSp0State(a4)		; (no sprite 0 poll either)
-		bne.s	.not_top
+		tst.w	ppuSp0State(a4)		; (no sprite 0 poll either: a change
+		bne.s	.not_top		; after one is a split)
 		move.w	d5,d0
 		sub.w	(RAM_HsTopLine).w,d0
 		cmpi.w	#4,d0

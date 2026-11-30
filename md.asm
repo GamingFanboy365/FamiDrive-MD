@@ -187,6 +187,11 @@ vdpSprWords2	ds.w 1			; offsets from vdpSprData: 0 or sprTable2
 sprWrite	ds.w 1			; the table this game frame's OAM DMA goes to
 sprLatest	ds.w 1			; the table with the newest sprites
 sprDone		ds.w 1			; the previous game frame's
+		if MMC3_IRQ=0
+sprMode		ds.w 1			; the sprite size and table the list at sprWrite was made
+					; for (APU_OAMDMA: ppuSprWide, else $40 for table 1; sprRemode)
+sprOam		ds.w 1			; and its OAM in NES RAM (offset from a2)
+		endif
 hsShowDone	ds.w 1			; MD_Vint shows the previous game frame (hsChoose)
 hsHitN		ds.w 1			; hsCurN when the game saw sprite 0 hit (rdPPU_Status)
 hsFrame		ds.w 1			; game frames begun (ppuFrameStart)
@@ -314,6 +319,8 @@ irqHeld		ds.w 1			; 1: the I flag held the IRQ off as the NMI handler returned (
 irqIncrSave	ds.w 1			; ppuAddrIncr as the frame's first IRQ handler began: again once the last returns
 splitMiss	ds.w 1			; 1: the game frame before took no IRQ, as the I flag held it off (ppuFrameStart)
 irqVbls		ds.w 1			; VBlanks that came in the IRQ handler (rcNmiDue, famiVInt): their NMI waits for it
+sprMode		ds.w 1			; as without MMC3_IRQ (no room among those)
+sprOam		ds.w 1
 splitVarsEnd	equ *
 		finish
 		if splitVarsEnd>RAM_Fami_Split-RAM_Fami_Emu+$100

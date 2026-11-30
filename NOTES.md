@@ -11,9 +11,10 @@ the bugs found here were found by them, not by looking at screenshots.
 - Do it right rather than fast. Find the cause, fix that, and say in the commit what it was.
 - Commit and push at each milestone (a container can be cleared). Open a pull request only when
   asked. Never force-push or rewrite pushed history.
-- At the end of a piece of work, attach test ROMs as one zip (not file by file): each game's
-  base `.nes` and its build, recompiled, without the FPS counter, named
-  `FamiDrive_<Game>_<commit>.bin` (the commit the ROM was built from), and a short README.txt.
+- At the end of a piece of work, attach one zip with every file so far (not file by file; the
+  container can be cleared): each game's base `.nes`, its builds (recompiled, without the FPS
+  counter, named `FamiDrive_<Game>_<commit>.bin` after the commit built from, and the
+  interpreted and FPS ones), the test ROMs, palettes, the dev tools and notes, and a README.txt.
 - Give a short progress note every so often during long work.
 - Never commit NES ROMs, built ROMs, `out/`, or disassemblies and other reference material for
   games (`reference/` is gitignored for this).
@@ -48,12 +49,18 @@ the bugs found here were found by them, not by looking at screenshots.
    means translated code does something the 6502 code doesn't: find the first NMI that differs,
    then the routine. Same RAM in both means the emulation (or timing) is at fault, or the game
    does that on a NES too.
-3. Narrow it down with a logging build: a patch that adds a ring buffer of events (an NMI taken,
+3. See what a NES shows: run the game in a NES emulator (Ubuntu's `libretro-nestopia` core,
+   loaded from Python like Genesis Plus GX) with the same input, and compare frames. Align them
+   by a byte of NES RAM the game counts its frames in (Contra's and Castlevania's `$1A`,
+   Castlevania II's `$1D`, Super Mario Bros.' `$09`), not by MD frames, and crop the NES's 240
+   lines to FamiDrive's 224 (lines 8-231). This found Contra's and Castlevania's half sprites
+   and Castlevania II's top lines, which players had seen but nobody had pinned down.
+4. Narrow it down with a logging build: a patch that adds a ring buffer of events (an NMI taken,
    an IRQ, a mapper write, a sprite DMA's sprite count...) in free MD RAM, read back each frame.
    Logging what happened beats guessing from screenshots.
-4. Fix the cause, then run the regression checks below. Explain every difference they show before
+5. Fix the cause, then run the regression checks below. Explain every difference they show before
    committing.
-5. Update README and TODO, commit, push, deliver test ROMs.
+6. Update README and TODO, commit, push, deliver test ROMs.
 
 ## Checks before committing
 
@@ -198,21 +205,24 @@ made again too:
 
 From players' reports (games still to try, with what was seen):
 
-- Mega Man 5 (MMC3): runs, with graphics issues. Its Capcom logo screen shows the wrong tiles
-  (letters and digits of a font where the logo's pieces and "PRESENTS" belong, and stripes below:
-  a screenshot was sent), and in play about half of the picture scrolls as Mega Man moves. Not
-  looked at yet: see which CHR banks and which split (its IRQ) those screens use.
-- Castlevania II: Simon's Quest (MMC1): runs, with a few graphics issues at the top of the
-  screen. It didn't build recompiled before MMC1 was supported.
+- Mega Man 5 (MMC3): its Capcom logo screen showed the wrong rows and about half of the
+  picture scrolled as Mega Man moved. Both fixed, to be confirmed by the players: the logo and
+  its stages showed nametable 0's rows (it writes `$2005`, then `$2000` with nametable 2, and
+  the nametable Y now goes with the last of them: `wrPPU_Ctrl`), and its stages' IRQ handler
+  only turns the IRQ off, which made a window split that can't scroll sideways (`splitDone`
+  makes none for a handler that changed nothing).
+- Castlevania II: Simon's Quest (MMC1): the top 7 lines showed the other nametable: it sets
+  `$2005`, then `$2000`'s nametable bit, at the end of its VBlank work, which here runs a few
+  lines into the screen. A change within 4 lines of the top's scroll, before a split or a
+  sprite 0 poll, is now the top's (`ppuXChanged`, `RAM_HsTopLine`). To be confirmed.
 - Castlevania III (mapper 5, MMC5) and Super Mario Bros. 2 (Unl) (mapper 40): asked for; neither
   mapper is supported (TODO.md).
-- "Konami games still have the sprite issue": Contra and Castlevania (the owner says so), the
-  two fixed for their background tiles earlier. What the sprite issue looks like isn't known
-  yet: ask. Things to look for in them: sprites missing or flickering (more than 8 on a line,
-  the NES's limit, which games rely on to hide some, or the MD's 20 a line and 80 a screen),
-  sprites with the wrong tiles (their pattern table, CHR-RAM tiles converted late), or sprites
-  in the wrong place by a line. (Contra's player blinks on alternate frames after a respawn,
-  as on a NES: that isn't it.)
+- "Konami games still have the sprite issue" (Contra and Castlevania): their 8x16 sprites showed
+  only their top halves (Simon in pieces). Both write `$2000` = 0 before their OAM DMA and
+  their own `$2000` after it, and the sprite list was made at the DMA with the size and table
+  then; a NES takes them as it draws. A change after the DMA now redoes the list (`sprRemode`).
+  Found by comparing with a NES emulator (Nestopia, through libretro) frame by frame: their
+  sprites now match it. To be confirmed.
 - Dig Dug (NROM): the report after the `$2001` change says it "still has the same boot up
   graphical issue(s)", and that it doesn't matter. One half drawn frame is known to be left; if
   more shows on their console, their build may have been an older one.

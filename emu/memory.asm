@@ -1144,6 +1144,7 @@ APU_OAMDMA:
 		eori.w	#1,d6
 		move.b	ppuOamAddr(a4,d6.w),d7
 		lea	(a2,d7.w),a5
+		move.w	d7,sprOam(a4)		; (sprRemode)
 		bsr	sp0FirstRow
 
 	; NES OAM (Y, tile, attributes, X) to the MD's sprite table. Only
@@ -1155,11 +1156,12 @@ APU_OAMDMA:
 		adda.w	sprWrite(a4),a3
 		lea	(oamAttr).l,a6		; MD tiles $100: table 0, $200: table 1
 		moveq	#1,d4			; 8x16: tile bit 0 picks the table
-		tst.w	ppuSprWide(a4)
+		move.w	ppuSprWide(a4),sprMode(a4)	; (sprRemode)
 		bne.s	.tall
 		moveq	#0,d4			; 8x8: $2000 bit 3 does
 		btst	#6,ppuChrBank+1(a4)
 		beq.s	.tall
+		move.w	#$40,sprMode(a4)
 		lea	(oamAttr1).l,a6
 .tall:
 		move.w	ppuSprWide(a4),d6
@@ -1227,6 +1229,74 @@ oamSpr		set	oamSpr+1
 		move.w	sprWrite(a4),sprLatest(a4)
 		movem.l	(sp)+,d0-d3/d7/a3/a6
 		emuNext
+
+; ----------------------------------------------------------------
+; The sprite size or 8x8 table changed ($2000) since this game frame's
+; OAM DMA: the list it made goes by the new ones. A NES takes both as
+; it draws, so the ones set after the DMA count. Contra and Castlevania
+; write $2000 = 0 before the DMA in their NMI handler and their 8x16
+; sprites' $2000 after it, and FamiDrive showed their sprites' top
+; halves only.
+;
+; d4 - the new mode (as sprMode)
+; ----------------------------------------------------------------
+
+sprRemode:
+		move.w	sprLatest(a4),d5	; no DMA this game frame yet: the
+		cmp.w	sprWrite(a4),d5		; next one takes the new mode
+		bne.w	.none
+		movem.l	d0-d3/a0/a5,-(sp)
+		move.w	sr,-(sp)
+		move.w	#$2700,sr		; (as MD_Vint may show this list)
+		move.w	sprMode(a4),d0
+		move.w	d4,sprMode(a4)
+		move.w	#$100,d1		; new tiles' base: table 0
+		cmpi.w	#$40,d4
+		bne.s	.base
+		move.w	#$200,d1		; table 1
+.base:
+		lea	vdpSprData(a4),a0
+		adda.w	d5,a0
+		move.w	vdpSprWords-vdpSprData(a0),d3
+		lsr.w	#2,d3			; sprites listed
+		subq.w	#1,d3
+		bcs.s	.listed
+.sprite:
+		move.w	4(a0),d2		; tile: back to the NES's
+		move.w	d2,d5
+		andi.w	#$F800,d5		; (priority, palette, flips)
+		andi.w	#$7FF,d2
+		cmpi.w	#$100,d0
+		bne.s	.old_small
+		subi.w	#$100,d2		; 8x16: table 1's are odd ($1FF + tile)
+		btst	#8,d2
+		beq.s	.new
+		subi.w	#$FF,d2
+		bra.s	.new
+.old_small:
+		andi.w	#$FF,d2
+.new:
+		bclr	#0,2(a0)		; (8x8)
+		cmpi.w	#$100,d4
+		bne.s	.new_small
+		bset	#0,2(a0)		; 8x16
+		btst	#0,d2
+		beq.s	.new_small
+		addi.w	#$FF,d2
+.new_small:
+		add.w	d1,d2
+		or.w	d5,d2
+		move.w	d2,4(a0)
+		addq.w	#8,a0
+		dbf	d3,.sprite
+.listed:
+		move.w	sprOam(a4),d5		; and sprite 0's first opaque row
+		lea	(a2,d5.w),a5
+		bsr	sp0FirstRow
+		move.w	(sp)+,sr
+		movem.l	(sp)+,d0-d3/a0/a5
+.none:
+		rts
 
 ; NES sprite attributes to the MD's: priority (inverted: the NES's bit
 ; puts the sprite behind the background), palette, vertical and

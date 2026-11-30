@@ -5,6 +5,16 @@ finished in #1 to #6.
 
 ## Emulation
 
+- [ ] **Mega Man 5: a white screen after a death.** In one recompiled run,
+  after Mega Man's explosion the stage showed with a white backdrop and
+  palettes 1-3 black for about 4 seconds before the usual fade and READY.
+  That is the stage select's "boss chosen" flash (bank 23 at `$81F0`-`$820F`:
+  `$0610` toggled with `EOR #$3F`, then `$0604`-`$060F` set to `$0F`), which
+  Nestopia never runs at a death; much of that time went to interpreting
+  code the recompiler hadn't found (`rcInterpStep`). It depends on timing: the
+  same input by game frame (`$92`), or a build with a trace added, dies
+  without it. Next: catch the jump into that code (its bank, R6 = `$17`, and
+  where it came from) in the run that shows it.
 - [ ] **Controller reads after the 8th bit.** `APU_Input_1`/`APU_Input_2` shift
   in zeros, so a 9th read of `$4016`/`$4017` returns 0. A standard NES pad
   returns 1, and some games check for it. Reads while the strobe is held high
