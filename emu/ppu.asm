@@ -126,6 +126,24 @@ wrPPU_Ctrl:
 	; PPU Name table base
 		andi.w	#$C0,d7
 		move.w	d7,ppuNTblBase(a4)
+
+	; Bit 7 is the nametable Y. A NES's next frame takes the last one
+	; written with the last $2005 Y, whichever came first; the planes'
+	; vertical scroll is set at the $2005 write (wrPPU_Scroll: plane A's
+	; the higher with nametable Y 1), so a new one after it reorders
+	; them. Mega Man 5 writes $2005, then $2000 with nametable 2, and
+	; its logo and stages showed nametable 0's rows.
+		move.l	vdpScrlY(a4),d4
+		move.w	d4,d6			; plane B's
+		swap	d4			; plane A's
+		cmp.w	d6,d4
+		shi	d6			; (A's the higher: nametable Y 1)
+		eor.b	d7,d6
+		bpl.s	.nt_y_same
+		move.l	vdpScrlY(a4),d4
+		swap	d4
+		move.l	d4,vdpScrlY(a4)
+.nt_y_same:
 		if MMC3_IRQ
 		tst.b	sp0Due(a4)
 		beq.s	.nt_x
@@ -2120,6 +2138,61 @@ splitNext:
 ; own rows too, if no strip is shown (one change of the planes' vertical
 ; scroll a frame: MD_Hint).
 splitDone:
+	; Handlers that changed nothing below their line: no rows ($2006),
+	; no background off, no strip or hidden sprites from an earlier one,
+	; the frame's own X scroll, nametable X and BG table, the frame's
+	; CHR banks. Then there's no split: the window can't scroll
+	; sideways, and Mega Man 5's stages, whose handler only turns the
+	; IRQ off, showed the screen still below its line as it scrolled.
+		movem.l	d0-d1,-(sp)
+		moveq	#-1,d0
+		cmp.w	splitV(a4),d0
+		bne.w	.changed
+		cmp.w	winV(a4),d0
+		bne.w	.changed
+		cmp.w	splitBlank(a4),d0
+		bne.w	.changed
+		tst.w	partLineNew(a4)
+		bne.w	.changed
+		cmpi.w	#$E7,partHideY(a4)
+		bne.w	.changed
+		move.w	splitScrX(a4),d1	; X: none, or the frame's
+		cmp.w	d0,d1
+		beq.s	.x_same
+		cmp.b	ppuTX+1(a4),d1
+		bne.w	.changed
+.x_same:
+		move.w	splitCtrlX(a4),d1	; nametable X: none, or the frame's
+		cmp.w	d0,d1
+		beq.s	.nt_same
+		move.w	ppuTX(a4),d0
+		lsr.w	#8,d0
+		eor.w	d0,d1
+		btst	#0,d1
+		bne.w	.changed
+.nt_same:
+		move.b	splitChrBank+1(a4),d1	; the BG table (bit 7)
+		move.b	ppuChrBank+1(a4),d0
+		eor.b	d0,d1
+		bmi.w	.changed
+		move.l	mmc3RegsSplit(a4),d1	; CHR banks R0-R5
+		cmp.l	mmc3Regs(a4),d1
+		bne.w	.changed
+		move.w	mmc3RegsSplit+4(a4),d1
+		cmp.w	mmc3Regs+4(a4),d1
+		bne.w	.changed
+		movem.l	(sp)+,d0-d1
+		move.w	sr,-(sp)
+		move.w	#$2700,sr
+		clr.w	splitShow(a4)		; (as for a frame with no IRQ:
+		clr.w	splitWinNt(a4)		; ppuFrameStart)
+		move.w	#$E7,sprHideY(a4)
+		clr.w	splitKeyOk(a4)
+		clr.w	partLine(a4)
+		move.w	(sp)+,sr
+		rts
+.changed:
+		movem.l	(sp)+,d0-d1
 		cmpi.w	#$FFFF,splitV(a4)
 		bne.s	.own
 		cmpi.w	#$FFFF,winV(a4)
