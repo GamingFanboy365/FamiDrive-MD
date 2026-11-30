@@ -65,6 +65,7 @@ import re
 import sys
 
 ALL = 0xF					# flag sets: N Z C V bits
+CODE_LO = 0x8000				# the lowest address code can be at (mapper 40: $6000, main)
 DYN_COPY_MAX = 64				# MMC3 PRG mode 1: the most instructions a copy for calls from the other slot has
 N, Z, C, V = 1, 2, 4, 8
 FLAG_OF = {'BPL': N, 'BMI': N, 'BNE': Z, 'BEQ': Z, 'BCC': C, 'BCS': C, 'BVC': V, 'BVS': V}
@@ -246,10 +247,25 @@ class Prg:
 		if rom[7] & 0x0C != 0x08 and any(rom[12:16]):
 			hi = 0			# junk in old headers ("DiskDude!"), as md.asm does
 		self.mapper = rom[6] >> 4 | hi
-		if self.mapper not in (0, 1, 2, 3, 4, 71):
+		if self.mapper not in (0, 1, 2, 3, 4, 40, 71):
 			sys.exit('recomp6502: mapper %d is not supported' % self.mapper)
 		self.banked = self.mapper in (1, 2, 4, 71)
 		prg = rom[16:16 + rom[4] * 0x4000]
+		self.m40 = self.mapper == 40
+		if self.m40:
+			# Mapper 40 (Super Mario Bros. 2's cartridge conversion): one
+			# unit, of the fixed 8 KB banks, 6 at $6000 (code, as ROM:
+			# RAM_Fami_WRAM has a copy), 4 at $8000, 5 at $A000 and 7 at
+			# $E000. The bank at $C000 switches (PRG_IMAGES): its code
+			# isn't translated, its bytes are read as the bank there's
+			self.prg8 = self.prg32 = self.irq = False
+			self.r6, self.nmi_tail = 0x8000, 0
+			self.banks, self.banks8, self.unit = len(prg) // 0x4000, len(prg) // 0x2000, None
+			bank = lambda n: prg[n * 0x2000:(n + 1) * 0x2000]
+			self.data = bank(6) + bank(4) + bank(5) + bytes(0x2000) + bank(7)	# ($6000-$FFFF)
+			self.fixed, self.lo, self.hi, self.mask = None, 0x6000, 0xFFFF, None
+			self.regions, self.slot, self.peers = [(0x6000, 0xBFFF), (0xE000, 0xFFFF)], 'F', []
+			return
 		self.prg8 = self.mapper == 4 and (mmc3_mode1(prg) or mmc3_apart(prg))
 		self.r6 = 0xC000 if self.mapper == 4 and mmc3_mode1(prg) else 0x8000
 		self.irq = self.mapper == 4 and mmc3_irq(prg)
@@ -297,6 +313,8 @@ class Prg:
 		$A000, or R6's at r6). MMC1 prg32: all of it is the bank's, 'B'."""
 		if self.prg32:
 			return 'B'
+		if self.m40:
+			return 'F' if self.has(a) else 'B'
 		if self.prg8:
 			if 0xA000 <= a < 0xC000:
 				return 'A'
@@ -305,6 +323,8 @@ class Prg:
 
 	def byte(self, a):
 		"""The byte at a, if this unit can know it."""
+		if self.m40:
+			return self.data[a - 0x6000] if self.has(a) else None
 		if a < 0x8000:
 			return None
 		if self.prg32:
@@ -358,7 +378,7 @@ def inline_table_routine(prg, f):
 	an INC zp, as Konami's does.)"""
 	pulls, pc = 0, f
 	for _ in range(24):
-		op = prg.byte(pc) if pc >= 0x8000 else None
+		op = prg.byte(pc) if pc >= CODE_LO else None
 		if op not in OPS:
 			return False
 		m, mode = OPS[op]
@@ -381,7 +401,7 @@ def engine_pattern(prg, f):
 	TAY, PLA, STA zp1, PLA, STA zp1+1, INY, LDA (zp1),Y, STA zp2, INY,
 	LDA (zp1),Y, STA zp2+1, JMP (zp2). A JSR to it then becomes a direct
 	jump (Gen.emit_engine_call)."""
-	b = [prg.byte(f + k) for k in range(22)] if f >= 0x8000 and f + 22 <= 0x10000 else []
+	b = [prg.byte(f + k) for k in range(22)] if f >= CODE_LO and f + 22 <= 0x10000 else []
 	if len(b) < 22 or b[:3] != [0x0A, 0xA8, 0x68]:
 		return engine_pattern2(prg, f)
 	z1 = b[4]
@@ -399,7 +419,7 @@ def engine_pattern2(prg, f):
 	(Mega Man 3's sound code's, at $8023): it leaves the entry in zp, its
 	low byte in A, Y the entry's index * 2 + 2. A JSR to it becomes a
 	direct jump too (Gen.emit_engine_call)."""
-	b = [prg.byte(f + k) for k in range(23)] if f >= 0x8000 and f + 23 <= 0x10000 else []
+	b = [prg.byte(f + k) for k in range(23)] if f >= CODE_LO and f + 23 <= 0x10000 else []
 	if len(b) < 23 or None in b or b[:5] != [0x0A, 0xA8, 0xC8, 0x68, 0x85]:
 		return engine_pattern3(prg, f)
 	z = b[5]
@@ -418,7 +438,7 @@ def engine_pattern3(prg, f):
 	leaves the return address in zp1, the entry in zp2, its high byte in
 	A, Y as it was (and in zy, unless that's zp2+1), N and Z from Y. A
 	JSR to it becomes a direct jump too (Gen.emit_engine_call)."""
-	b = [prg.byte(f + k) for k in range(29)] if f >= 0x8000 and f + 29 <= 0x10000 else []
+	b = [prg.byte(f + k) for k in range(29)] if f >= CODE_LO and f + 29 <= 0x10000 else []
 	if len(b) < 29 or None in b or b[:2] != [0x0A, 0x84]:
 		return None
 	zy, z1, z2 = b[2], b[7], b[14]
@@ -436,7 +456,7 @@ def mul_pattern(prg, f):
 	ADC #0, STA hi; RTS (Mega Man 3's sound code's, at $8006). It leaves
 	Y 0, N and C clear, Z set. A JSR to it becomes the 68000's mulu where
 	A and V aren't needed after it (Gen.emit_mul_call)."""
-	b = [prg.byte(f + k) for k in range(29)] if f >= 0x8000 and f + 29 <= 0x10000 else []
+	b = [prg.byte(f + k) for k in range(29)] if f >= CODE_LO and f + 29 <= 0x10000 else []
 	if len(b) < 29 or None in b:
 		return None
 	lo, hi, m = b[3], b[9], b[16]
@@ -452,7 +472,7 @@ def inline_table(prg, at):
 	found = []
 	while len(found) < 128 and at + 1 <= 0xFFFF and prg.const(at) and prg.const(at + 1):
 		a = prg.word(at)
-		if a < 0x8000 or not plausible_code(prg, a):
+		if a < CODE_LO or not plausible_code(prg, a):
 			break
 		found.append(a)
 		at += 2
@@ -495,8 +515,8 @@ def discover(prg, extra=()):
 				elif m == 'JMP':
 					i.succ = [i.arg] if i.mode == 'abs' else [None]
 				elif m == 'JSR':
-					i.succ = [i.arg] if i.arg >= 0x8000 else [None]
-					if i.arg >= 0x8000 and engines.setdefault(i.arg, inline_table_routine(prg, i.arg)):
+					i.succ = [i.arg] if i.arg >= CODE_LO else [None]
+					if i.arg >= CODE_LO and engines.setdefault(i.arg, inline_table_routine(prg, i.arg)):
 						t = inline_table(prg, nxt)	# no return point: a table
 						tables.update(t)
 						work += t
@@ -754,7 +774,7 @@ def slot_table(b, l, h, add, end=0x10000):
 		if not (b.has(l + k) and b.has(h + k)) or l + k >= end:
 			break
 		a = ((b.byte(l + k) | b.byte(h + k) << 8) + add) & 0xFFFF
-		if a < 0x8000:
+		if a < CODE_LO:
 			break
 		r = b.region(a)
 		if r in (b.slot, 'F'):
@@ -823,7 +843,7 @@ def table_code(u, at, there):
 		if not (u.has(at) and u.has(at + 1)):
 			break
 		a = u.word(at)
-		if a < 0x8000 or (u.has(a) and not code_at(u, a)):
+		if a < CODE_LO or (u.has(a) and not code_at(u, a)):
 			break
 		n += u.has(a) or any(p.has(a) and code_at(p, a) for p in there)
 		at += 2
@@ -858,7 +878,7 @@ def nest_ok(prg, u):
 		if pc in seen:
 			continue
 		seen.add(pc)
-		if pc < 0x8000:
+		if pc < CODE_LO:
 			return False			# (RAM)
 		if not prg.has(pc):
 			continue			# a bank's code, translated there
@@ -1585,7 +1605,7 @@ class Gen:
 	def wram(self, a, hi=0):
 		"""Are a to a+hi in PRG RAM? With banked PRG it's always there
 		(md.asm), read and written directly: rcWram+a(a4)."""
-		return self.prg.banked and 0x6000 <= a and a + hi < 0x8000
+		return (self.prg.banked or self.prg.m40) and 0x6000 <= a and a + hi < 0x8000
 
 	def switches(self, i):
 		"""Can i, in a bank's code, write to the mapper (and switch the
@@ -1728,6 +1748,8 @@ class Gen:
 				return [], None, []	# (the BF9097's mirroring: not supported, emu/memory.asm)
 			if a >= 0x8000 and self.prg.mapper in (2, 71):
 				return [], None, ['jsr mapper2Write'] + self.after_switch(i)
+			if a >= 0x8000 and self.prg.m40:		# mapper 40's IRQ and bank at $C000 (emu/memory.asm)
+				return [], None, ['move.b #$%02X,d6' % (a >> 8), 'jsr mapper40Write']
 			if a >= 0x8000 and self.prg.mapper == 1:	# MMC1's serial port (emu/memory.asm)
 				return [], None, ['move.b #$%02X,d6' % (a >> 8), 'jsr mmc1Write'] + self.after_switch(i)
 			return [], None, ['move.w #$%04X,d6' % a, 'jsr rcWrite16'] + self.after_switch(i)
@@ -1869,11 +1891,12 @@ class Gen:
 		copy in one), an NMI taken there comes back to it (rcNmiIn,
 		nest_ok)."""
 		k = 'In' if NEST[0] and self.fast and (self.fast.get('routine') or self.fast.get('rf')) else ''
+		w = 'tst.l' if self.prg.m40 else 'tst.w'	# (mapper 40: and its IRQ, m40IrqOn after each)
 		if t in self.idle_jmps:
-			return 'tst.w nmiWaitDue(a4)', 'jsr rcNmiIdle' + k
+			return w + ' nmiWaitDue(a4)', 'jsr rcNmiIdle' + k
 		if t in self.idle_heads:
-			return 'tst.w nmiWaitDue(a4)', 'jsr rcNmiWait' + k
-		return 'tst.w FamiMdVint(a4)', 'jsr rcNmi' + k
+			return w + ' nmiWaitDue(a4)', 'jsr rcNmiWait' + k
+		return w + ' FamiMdVint(a4)', 'jsr rcNmi' + k
 
 	def rti_next(self, i):
 		"""An RTI right after i, in its 8 KB (so in its bank). Nothing
@@ -4043,7 +4066,8 @@ class Gen:
 		size = len(self.prg.data)
 		addrs = [a for lo, hi in self.prg.regions for a in range(lo, hi + 1)] if self.prg.banked else \
 			[0x10000 - size + o for o in range(size)]	# (MMC3 prg8's fixed code, in its regions)
-		safe_bit = (lambda a: a & 0x3FFF) if self.prg.banked and not self.prg.prg32 else (lambda a: a & self.prg.mask)
+		safe_bit = (lambda a: a & 0x3FFF) if self.prg.banked and not self.prg.prg32 else \
+			(lambda a: a - 0x6000) if self.prg.m40 else (lambda a: a & self.prg.mask)
 		first = min(safe_bit(a) for a in addrs) & ~7
 		self.out += ['', '\t\talign 4', '\t\tdc.l rcSafe-$%X' % (first >> 3), 'rcTable:']
 		for off in range(0, size, 8):
@@ -4068,7 +4092,7 @@ class Gen:
 			self.out.append('\t\tdc.b ' + ','.join('$%02X' % b for b in bits[off:off + 16]))
 		self.out.append('\t\talign 2')
 		if vectors and not self.prg.prg32:	# (prg32: once for all banks, main)
-			self.out += ['rcPrgMask\tequ $%04X' % self.prg.mask,
+			self.out += ['rcPrgMask\tequ $%04X' % (self.prg.mask or 0xFFFF),
 				     'rcVecNmi\tequ $%04X' % vectors[0], 'rcVecReset\tequ $%04X' % vectors[1],
 				     'rcVecIrq\tequ $%04X' % vectors[2]]
 			# the NMI's and IRQ's way in (rcNmiDue, rcIrq): their code, as
@@ -4204,7 +4228,7 @@ def data_tables(prg, insns, peer=None, strict=True):
 	the addresses in the tables that have any not already found."""
 	if prg.prg8:
 		return set()
-	if prg.banked:
+	if prg.banked or prg.m40:
 		norm = lambda a: a
 	else:				# (NROM: 16 KB is at $8000 and at $C000)
 		norm = lambda a: a & prg.mask | (0x10000 - len(prg.data))
@@ -4229,7 +4253,7 @@ def data_tables(prg, insns, peer=None, strict=True):
 			run, b, mine = [], a, set()
 			while b + 1 <= hi and b not in cover and b + 1 not in cover and b not in mine:
 				t = prg.word(b)
-				if t < 0x8000 or prg.byte(t) is None or norm(t) in inside or not code_at(prg, t):
+				if t < CODE_LO or prg.byte(t) is None or norm(t) in inside or not code_at(prg, t):
 					break
 				run.append(t)
 				mine.add(norm(t))
@@ -4547,6 +4571,17 @@ def main():
 	sys.argv[1:] = args
 	rom = open(sys.argv[1], 'rb').read()
 	prg = Prg(rom)
+	if prg.m40:
+		global CODE_LO
+		CODE_LO = 0x6000
+		# the Famicom Disk System game's own vectors, at $DFF6-$DFFF in the
+		# bank at $C000 (the BIOS's code at $E000 jumps through them): those
+		# all its banks there have, where code is
+		data = rom[16:16 + rom[4] * 0x4000]
+		for k in range(0x1FF6, 0x2000, 2):
+			v = {data[b * 0x2000 + k] | data[b * 0x2000 + k + 1] << 8 for b in range(4)}
+			if len(v) == 1 and prg.has(min(v)) and min(v) not in extra:
+				extra.append(min(v))
 	if prg.nmi_tail:		# (the work an NMI handler goes on to after its RTI)
 		extra.append(prg.nmi_tail)
 	if not prg.banked:

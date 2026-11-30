@@ -31,6 +31,13 @@ wrPPU_Table:	dc.w wrPPU_Ctrl-wrPPU_Table ; $2000
 ; ----------------------------------------------------------------
 
 wrPPU_Ctrl:
+		if CODE_6000
+		tst.w	m40Split(a4)
+		beq.s	.no_m40
+		bsr.w	m40SplitLine
+		move.w	#1,m40Split(a4)		; (and its $2005 X too)
+.no_m40:
+		endif
 		if MMC3_IRQ
 		tst.w	cpuInIrq(a4)		; in the IRQ handler: the VRAM
 		beq.s	.main			; increment (Code Name: Viper writes a
@@ -56,11 +63,7 @@ wrPPU_Ctrl:
 		moveq	#0,d6
 		move.b	d7,d6
 		cmp.w	ppuCtrlLast(a4),d6
-		if MMC3_IRQ
 		beq.w	.nt_x
-		else
-		beq.s	.nt_x
-		endif
 		move.w	d6,ppuCtrlLast(a4)
 
 	; NMI on/off
@@ -115,6 +118,18 @@ wrPPU_Ctrl:
 		bsr.w	chrBgSet
 .no_reload:
 
+	; The sprite size and 8x8 table: this game frame's sprite list goes
+	; by the ones set after its OAM DMA too (sprRemode)
+		move.w	ppuSprWide(a4),d4
+		bne.s	.spr_mode
+		moveq	#$40,d4
+		and.b	ppuChrBank+1(a4),d4
+.spr_mode:
+		cmp.w	sprMode(a4),d4
+		beq.s	.spr_same
+		jsr	(sprRemode).l
+.spr_same:
+
 	; PPU VRAM increment
 		moveq	#1,d6
 		lsl.b	#3,d7
@@ -126,6 +141,24 @@ wrPPU_Ctrl:
 	; PPU Name table base
 		andi.w	#$C0,d7
 		move.w	d7,ppuNTblBase(a4)
+
+	; Bit 7 is the nametable Y. A NES's next frame takes the last one
+	; written with the last $2005 Y, whichever came first; the planes'
+	; vertical scroll is set at the $2005 write (wrPPU_Scroll: plane A's
+	; the higher with nametable Y 1), so a new one after it reorders
+	; them. Mega Man 5 writes $2005, then $2000 with nametable 2, and
+	; its logo and stages showed nametable 0's rows.
+		move.l	vdpScrlY(a4),d4
+		move.w	d4,d6			; plane B's
+		swap	d4			; plane A's
+		cmp.w	d6,d4
+		shi	d6			; (A's the higher: nametable Y 1)
+		eor.b	d7,d6
+		bpl.s	.nt_y_same
+		move.l	vdpScrlY(a4),d4
+		swap	d4
+		move.l	d4,vdpScrlY(a4)
+.nt_y_same:
 		if MMC3_IRQ
 		tst.b	sp0Due(a4)
 		beq.s	.nt_x
@@ -241,6 +274,12 @@ ppuMaskApply:
 ; -----------------------------------------------------------------
 
 wrPPU_Scroll:
+		if CODE_6000
+		tst.w	m40Split(a4)
+		beq.s	.no_m40
+		bsr.w	m40SplitLine
+.no_m40:
+		endif
 		if MMC3_IRQ
 		tst.w	cpuInIrq(a4)		; in the IRQ handler: below its line,
 		beq.s	.main			; where the window doesn't scroll (its
@@ -267,6 +306,13 @@ wrPPU_Scroll:
 		emuNext
 
 .vertical:
+		tst.w	ppuScrollSet(a4)	; the frame's first whole scroll,
+		bne.s	.not_first		; before a sprite 0 poll: the top's,
+		tst.w	ppuSp0State(a4)		; and when (a change just after it
+		bne.s	.not_first		; is the top's too: ppuXChanged)
+		bsr.w	ppuLine
+		move.w	d5,(RAM_HsTopLine).w
+.not_first:
 		move.w	#1,ppuScrollSet(a4)
 		addq.w	#8,d4
 		lsl.b	#1,d6
@@ -281,6 +327,37 @@ wrPPU_Scroll:
 		move.w	d4,vdpScrlY(a4)
 		emuNext
 
+		if CODE_6000
+; ----------------------------------------------------------------
+; Mapper 40's IRQ handler (m40IrqCheck set m40Split): its $2000 write
+; and its first $2005 (the X) are on NES line 32, where Super Mario
+; Bros. 2's status bar ends on a NES (measured with Nestopia), one
+; split however long the code between takes: the frame's line count
+; (ppuLine, from vNmi) goes from here, as from sprite 0's hit
+; (rdPPU_Status). The IRQ comes 4096 cycles after the NMI handler
+; turns it on, and the handler waits some more, which take other times
+; here, interpreted or not.
+; ----------------------------------------------------------------
+
+m40SplitLine:
+		move.l	d5,-(sp)
+		clr.w	m40Split(a4)
+		bsr.w	ppuLine
+		subi.w	#31,d5			; lines past line 31 (the split shows from
+						; the next: 32)
+		add.w	vNmi(a4),d5
+		bpl.s	.not_before
+		add.w	mdLines(a4),d5
+.not_before:
+		cmp.w	mdLines(a4),d5
+		bcs.s	.in_frame
+		sub.w	mdLines(a4),d5
+.in_frame:
+		move.w	d5,vNmi(a4)
+		move.l	(sp)+,d5
+		rts
+		endif
+
 ; ----------------------------------------------------------------
 ; The horizontal scroll (ppuTX) changed
 ;
@@ -294,8 +371,12 @@ wrPPU_Scroll:
 ; on the NES too, and games set it again after). After that, a
 ; change starts a split at the line the NES would be on (ppuLine),
 ; unless it comes from $2006. Changes within 4 lines (the X, then
-; $2000's nametable bit) make one split. hsBuild turns them into
-; the MD's line scroll table.
+; $2000's nametable bit) make one split, and one within 4 lines of the
+; top's, before any split or sprite 0 poll, is the top's too:
+; Castlevania II sets $2005, then $2000's nametable bit, at the end of
+; its VBlank work, which here takes until a few lines into the screen,
+; and its top 7 lines showed the other nametable. hsBuild turns them
+; into the MD's line scroll table.
 ;
 ; d6.w - 0: don't start a split
 ; Uses d4-d6, a5. Call with interrupts off.
@@ -320,6 +401,17 @@ ppuXChanged:
 		beq.s	.same			; (games set it right after)
 		movem.l	d0/d5,-(sp)
 		bsr.w	ppuLine
+		tst.w	hsCurN(a4)		; no split yet, and the top's set
+		bne.s	.not_top		; within 4 lines of now: the top's
+		tst.w	ppuSp0State(a4)		; (no sprite 0 poll either: a change
+		bne.s	.not_top		; after one is a split)
+		move.w	d5,d0
+		sub.w	(RAM_HsTopLine).w,d0
+		cmpi.w	#4,d0
+		bhi.s	.not_top
+		movem.l	(sp)+,d0/d5
+		bra.s	.top
+.not_top:
 		tst.w	d5			; past the bottom (a very slow frame)
 		bmi.s	.set
 		move.w	d4,vdpScrlX(a4)
@@ -367,6 +459,8 @@ ppuXChanged:
 		move.w	d4,hsTopCur+2(a4)
 		move.w	d4,vdpScrlX(a4)
 		move.w	d4,vdpScrlX+2(a4)
+		bsr.w	ppuLine			; (when: for a change just after it)
+		move.w	d5,(RAM_HsTopLine).w
 		rts
 
 ; ----------------------------------------------------------------
@@ -534,6 +628,7 @@ ppuFrameStart:
 		clr.w	irqHeld(a4)
 		endif
 		clr.w	hsCurN(a4)
+		move.w	#$7FFF,(RAM_HsTopLine).w	; (none yet: ppuXChanged)
 		clr.w	ppuSp0State(a4)
 		clr.l	ppuRdSite(a4)
 		clr.l	ppuRdSite2(a4)
@@ -1387,7 +1482,11 @@ chrLoadBg:
 ; ----------------------------------------------------------------
 
 chrRefresh:
+		if CODE_6000			; (mapper 40's FPS build: AS's first
+		bsr.w	chrToBg			; pass takes this as too far)
+		else
 		bsr.s	chrToBg
+		endif
 		bra.s	chrToSprites
 
 ; Into the BG set, if they're in its table
@@ -2120,6 +2219,61 @@ splitNext:
 ; own rows too, if no strip is shown (one change of the planes' vertical
 ; scroll a frame: MD_Hint).
 splitDone:
+	; Handlers that changed nothing below their line: no rows ($2006),
+	; no background off, no strip or hidden sprites from an earlier one,
+	; the frame's own X scroll, nametable X and BG table, the frame's
+	; CHR banks. Then there's no split: the window can't scroll
+	; sideways, and Mega Man 5's stages, whose handler only turns the
+	; IRQ off, showed the screen still below its line as it scrolled.
+		movem.l	d0-d1,-(sp)
+		moveq	#-1,d0
+		cmp.w	splitV(a4),d0
+		bne.w	.changed
+		cmp.w	winV(a4),d0
+		bne.w	.changed
+		cmp.w	splitBlank(a4),d0
+		bne.w	.changed
+		tst.w	partLineNew(a4)
+		bne.w	.changed
+		cmpi.w	#$E7,partHideY(a4)
+		bne.w	.changed
+		move.w	splitScrX(a4),d1	; X: none, or the frame's
+		cmp.w	d0,d1
+		beq.s	.x_same
+		cmp.b	ppuTX+1(a4),d1
+		bne.w	.changed
+.x_same:
+		move.w	splitCtrlX(a4),d1	; nametable X: none, or the frame's
+		cmp.w	d0,d1
+		beq.s	.nt_same
+		move.w	ppuTX(a4),d0
+		lsr.w	#8,d0
+		eor.w	d0,d1
+		btst	#0,d1
+		bne.w	.changed
+.nt_same:
+		move.b	splitChrBank+1(a4),d1	; the BG table (bit 7)
+		move.b	ppuChrBank+1(a4),d0
+		eor.b	d0,d1
+		bmi.w	.changed
+		move.l	mmc3RegsSplit(a4),d1	; CHR banks R0-R5
+		cmp.l	mmc3Regs(a4),d1
+		bne.w	.changed
+		move.w	mmc3RegsSplit+4(a4),d1
+		cmp.w	mmc3Regs+4(a4),d1
+		bne.w	.changed
+		movem.l	(sp)+,d0-d1
+		move.w	sr,-(sp)
+		move.w	#$2700,sr
+		clr.w	splitShow(a4)		; (as for a frame with no IRQ:
+		clr.w	splitWinNt(a4)		; ppuFrameStart)
+		move.w	#$E7,sprHideY(a4)
+		clr.w	splitKeyOk(a4)
+		clr.w	partLine(a4)
+		move.w	(sp)+,sr
+		rts
+.changed:
+		movem.l	(sp)+,d0-d1
 		cmpi.w	#$FFFF,splitV(a4)
 		bne.s	.own
 		cmpi.w	#$FFFF,winV(a4)

@@ -11,8 +11,9 @@ Nemul, originally made by Mairtrus. Credit to Mairtrus for the original work.
 - Passes nestest's tests for all official 6502 opcodes
 - Mappers 0 (NROM), 1 (MMC1, with the last PRG bank fixed as Mega Man 2 uses it, or 32 KB at a
   time as the hack Super Mario Unlimited Deluxe does), 2 (UxROM),
-  3 (CNROM), 4 (MMC3, the ways Super Mario Bros. 2 and 3 and Mega Man 3 use it) and 71 (Camerica),
-  with CHR-ROM or CHR-RAM, and PRG RAM at $6000-$7FFF for mappers 1, 2, 4 and 71
+  3 (CNROM), 4 (MMC3, the ways Super Mario Bros. 2 and 3 and Mega Man 3 use it), 40 (NTDEC 2722,
+  the cartridge conversion of the Famicom Disk System's Super Mario Bros. 2) and 71 (Camerica), with CHR-ROM or CHR-RAM, and PRG RAM at $6000-$7FFF for mappers 1, 2,
+  4 and 71
 - Working vertical scrolling using both scroll layers (the NES map height differs from the MD's)
 - Horizontal scroll changes partway down the screen (such as a still status bar above a scrolling
   level) use the MD's line scroll
@@ -190,6 +191,17 @@ handheld's differences.
   stage where it's busy (60 where it's quiet, and on its title screen), its music at full
   speed; that stage is the only one tried. Interpreted, it runs at about 12, and its title
   screen misses some of its tiles
+- Mega Man 5 (MMC3) plays recompiled, at about 27-30 game frames per second in the jungle
+  stage with tigers (dips to 15-20 in busy parts), the only one tried. Its Capcom logo and stages
+  used to show the wrong nametable's rows, and about half the picture scrolled as Mega Man
+  moved. After Mega Man dies the stage shows white for a few seconds, where a NES fades to
+  black (TODO.md)
+- Super Mario Bros. 2 (Japan), the cartridge conversion (mapper 40), plays recompiled, at about
+  45-60 game frames per second in World 1-1, the only part tried; its RAM goes as Nestopia's
+  with the same input. Its status bar stays still, split on the line a NES splits it (32; 33
+  in some frames recompiled). Interpreted, it runs at 6-8
+- Castlevania II: Simon's Quest (MMC1) plays recompiled, at about 50-60 game frames per second
+  in its first town, the only part tried. Its top 7 lines showed the other nametable
 - Tiny Toon Adventures (MMC3) plays recompiled, at about 60 game frames per second in its first
   stage, the only one tried; the iris wipe when you lose a life closes in steps of 8 lines.
   Interpreted, it runs at a few frames per second
@@ -225,7 +237,8 @@ handheld's differences.
   recompiled, at 60 game frames per second in its first stage with a dip to about 53 now and
   then, as far as the jungle's wall sensors, the only part tried; its attract demos run at
   about 45-60 (both had their background tiles change from frame to frame before, and ran at
-  10-11; Contra then ran at 25-50, most of its objects' code interpreted)
+  10-11; Contra then ran at 25-50, most of its objects' code interpreted). Both showed only
+  the top halves of their 8x16 sprites before; their sprites now match a NES emulator's
 - Dig Dug (NROM) plays recompiled at full speed. As it starts, its title's screen showed half
   drawn for some frames; one such frame is left. Its NMI handler draws that screen with
   rendering off, which takes several frames here: the screen now goes off too from the second,

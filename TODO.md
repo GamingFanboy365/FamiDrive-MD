@@ -5,6 +5,16 @@ finished in #1 to #6.
 
 ## Emulation
 
+- [ ] **Mega Man 5: a white screen after a death.** In one recompiled run,
+  after Mega Man's explosion the stage showed with a white backdrop and
+  palettes 1-3 black for about 4 seconds before the usual fade and READY.
+  That is the stage select's "boss chosen" flash (bank 23 at `$81F0`-`$820F`:
+  `$0610` toggled with `EOR #$3F`, then `$0604`-`$060F` set to `$0F`), which
+  Nestopia never runs at a death; much of that time went to interpreting
+  code the recompiler hadn't found (`rcInterpStep`). It depends on timing: the
+  same input by game frame (`$92`), or a build with a trace added, dies
+  without it. Next: catch the jump into that code (its bank, R6 = `$17`, and
+  where it came from) in the run that shows it.
 - [ ] **Controller reads after the 8th bit.** `APU_Input_1`/`APU_Input_2` shift
   in zeros, so a 9th read of `$4016`/`$4017` returns 0. A standard NES pad
   returns 1, and some games check for it. Reads while the strobe is held high
@@ -16,7 +26,8 @@ finished in #1 to #6.
   (`rdAPU_OpenBus`). Both should return the last value on the bus.
 - [ ] **Code running from RAM.** `mos_JSR`, `mos_BRK` and `doVint` build the
   pushed return address from `a0` assuming it points into PRG-ROM, so JSR or an
-  NMI from code in RAM pushes a wrong address.
+  NMI from code in RAM pushes a wrong address. Mapper 40 builds do it right
+  (`CODE_6000`: `pcOf`, `pcGo`); the other builds could take the same.
 - [ ] **Stack wrap in PLA.** `mos_PLA` increments the stack pointer with
   `addi.l #$10000,d3`, so pulling at `$01FF` reads `$0200` instead of wrapping
   to `$0100` like PLP and RTS do.
@@ -132,6 +143,19 @@ finished in #1 to #6.
   as a program of its own (`prg32`), and every RTS goes through
   `rcDispatch`: a game switches banks in a routine every bank has at the
   same place, and returns into the new bank's code.
+- [ ] **Mapper 5 (MMC5).** Asked for, for Castlevania III: Dracula's Curse,
+  which doesn't build now (the loader and `tools/recomp6502.py` refuse the
+  mapper). MMC5 is the largest of the NES mappers: PRG in 8 KB banks in four
+  modes with PRG RAM switchable among them, CHR banks apart for the
+  background and for 8x16 sprites, a scanline counter of its own (not the
+  MMC3's), a fill mode and an extended attribute mode in its own RAM, a
+  multiplier, and two more pulse channels. What Castlevania III uses of it
+  has to be found first.
+- [ ] **Mapper 40: the bank at `$C000`'s code.** `tools/recomp6502.py`
+  translates the fixed banks' code (`$6000`-`$BFFF` and `$E000`-`$FFFF`, one
+  `rcTable` from `$6000`), but the switched bank's at `$C000`-`$DFFF` is
+  interpreted: about 3% of Super Mario Bros. 2's time in World 1-1. Other
+  worlds may switch there more (only World 1-1 was tried).
 - [ ] **Mapper 71's one-screen mirroring.** The BF9097 board's `$9000`-`$9FFF`
   register (Fire Hawk) is ignored (`mapper71Write`): the planes only show
   horizontal or vertical mirroring (`ppuSetMirror`).

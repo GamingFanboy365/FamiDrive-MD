@@ -54,6 +54,9 @@ rcStart:
 		swap	d6
 		bra.w	rcPrgSlot
 .go:
+		elseif CODE_6000
+		movea.l	a1,a0			; (mapper 40: one table for $6000-$FFFF)
+		adda.l	#$8000,a0
 		elseif PRG_BANKED
 		move.l	a1,d4			; the code of the bank at $8000
 		subi.l	#PRG_IMAGES,d4
@@ -131,6 +134,22 @@ rcDispatch:
 		movea.l	a1,a0			; the image
 		adda.l	d4,a0
 		bra.s	rcInterp
+		elseif CODE_6000
+		moveq	#0,d5			; mapper 40: code at $6000-$FFFF, in
+		move.w	d4,d5			; one table (the bank at $C000's is
+		cmpi.w	#$6000,d5		; interpreted)
+		bcs.s	.ram
+		subi.w	#$6000,d5
+		lsl.l	#2,d5
+		lea	(rcTable).l,a5
+		move.l	(a5,d5.l),d5
+		beq.s	.interpret
+		movea.l	d5,a5
+		jmp	(a5)
+.interpret:
+		move.w	d4,d6
+		jsr	(pcGo).l
+		bra.w	rcInterp
 		elseif PRG_BANKED
 		moveq	#0,d5
 		move.w	d4,d5
@@ -232,11 +251,17 @@ rcInterpStep:					; and returns: emuNext)
 		bra.s	.safe
 .look:
 		else
+		if CODE_6000
+		jsr	(pcOf).l		; 6502 address of the next instruction
+		cmpi.w	#$6000,d4		; (mapper 40: PRG-ROM at $6000 too)
+		bcs.s	.in_ram
+		else
 		move.l	a0,d4			; 6502 address of the next instruction
 		sub.l	a1,d4
 		cmpi.l	#$8000,d4
 		bcc.s	.in_ram
 		ori.w	#$8000,d4
+		endif
 		tst.w	FamiMdVint(a4)
 		bne.s	.vblank
 		move.l	d4,d5			; translated?
@@ -244,6 +269,11 @@ rcInterpStep:					; and returns: emuNext)
 		movea.l	rcCurTable(a4),a5	; (MMC1, 32 KB: all of it the bank's)
 		andi.l	#$7FFF,d5
 		lsl.l	#2,d5
+		elseif CODE_6000
+		andi.l	#$FFFF,d5		; ($6000-$FFFF: one table)
+		subi.l	#$6000,d5
+		lsl.l	#2,d5
+		lea	(rcTable).l,a5
 		elseif PRG_BANKED
 		lea	(rcTable).l,a5		; $C000-$FFFF: the fixed bank's code
 		btst	#14,d5
@@ -263,7 +293,9 @@ rcInterpStep:					; and returns: emuNext)
 		movea.l	-4(a5),a5		; and an entry? (rcSafe: a bit for
 .safe:						; each address, by its offset, set at
 		move.w	d4,d5			; entries)
-		if PRG_BANKED&&(MMC1_32K=0)
+		if CODE_6000
+		subi.w	#$6000,d5
+		elseif PRG_BANKED&&(MMC1_32K=0)
 		andi.w	#$3FFF,d5
 		else
 		andi.w	#rcPrgMask,d5
@@ -371,7 +403,8 @@ rcDispatchCC:
 rcDispatchCF:
 		if MMC1_32K			; (MMC1, 32 KB: nothing is fixed)
 		bra.w	rcDispatch
-		elseif PRG_BANKED
+		elseif CODE_6000		; (mapper 40: the bank at $C000's code
+		elseif PRG_BANKED		; isn't translated: no entries there)
 		btst	#14,d4
 		beq.w	rcDispatch
 		endif
@@ -410,6 +443,10 @@ rcDispatchC:
 		andi.w	#$7FFF,d5
 		lsl.l	#2,d5
 		movea.l	rcCurTable(a4),a5
+		elseif CODE_6000
+		subi.w	#$6000,d5		; (mapper 40: $8000-$FFFF here)
+		lsl.l	#2,d5
+		lea	(rcTable).l,a5
 		elseif PRG_BANKED
 		lsl.w	#2,d5
 		bcs.s	.fixed
@@ -501,6 +538,26 @@ rcNmiIn:
 		moveq	#0,d5
 		moveq	#1,d7
 rcNmiDue:
+		if CODE_6000
+		tst.w	m40IrqOn(a4)		; mapper 40's IRQ (the checks look at
+		beq.s	.no_m40			; it too: tst.l), taken as an NMI is,
+		bsr.w	rcM40Due		; to the IRQ handler (.go)
+		beq.s	.no_m40
+		jsr	m40IrqTaken
+		move.w	#1,m40Taking(a4)
+		bra.w	.take
+.no_m40:
+		tst.w	d5			; then the NMI, if that's due
+		bne.s	.wait
+		tst.w	FamiMdVint(a4)
+		bne.s	.nmi_due
+		rts
+.wait:
+		tst.w	nmiWaitDue(a4)
+		bne.s	.nmi_due
+		rts
+.nmi_due:
+		endif
 		clr.w	FamiMdVint(a4)
 		clr.w	nmiWaitDue(a4)
 		move.w	#$80,ppuStatus(a4)
@@ -566,6 +623,28 @@ rcNmiDue:
 		swap	d6
 		move.w	d6,rcNestSp(a4)
 .go:
+		if CODE_6000
+		tst.w	m40Taking(a4)
+		beq.s	.nmi_go
+		clr.w	m40Taking(a4)
+		swap	d3			; mapper 40's IRQ: push the PC
+		move.w	d4,d6
+		lsr.w	#8,d6
+		move.b	d6,(a2,d3.w)
+		subq.b	#1,d3
+		move.b	d4,(a2,d3.w)
+		subq.b	#1,d3
+		swap	d3
+		jsr	famiGetP		; and P, B clear
+		andi.b	#$EF,d5
+		swap	d3
+		move.b	d5,(a2,d3.w)
+		subq.b	#1,d3
+		swap	d3
+		move.w	#1,cpuModeIntDis(a4)
+		jmp	(rcVecIrqGo).l		; (its code, recomp6502.py)
+.nmi_go:
+		endif
 		if NMI_TAIL
 		tst.w	cpuFamiVint(a4)			; where the handler's RTI comes back
 		bne.s	.nested				; to, unless it goes on elsewhere
@@ -635,6 +714,13 @@ rcTailStart:
 ; ----------------------------------------------------------------
 
 rcRti:
+		if CODE_6000
+		tst.w	m40InIrq(a4)		; mapper 40's IRQ handler's RTI (in the
+		beq.s	.not_m40		; NMI handler: not that one's)
+		clr.w	m40InIrq(a4)
+		bra.w	.back
+.not_m40:
+		endif
 		if MMC3_IRQ
 		tst.w	cpuFamiVint(a4)		; the IRQ handler's (MMC3_IRQ): what's
 		bne.s	.nmi			; below its line, as it set it
@@ -773,6 +859,34 @@ rcIrq:
 		move.w	#1,cpuModeIntDis(a4)
 		jsr	splitBegin
 		jmp	(rcVecIrqGo).l		; (its code, recomp6502.py)
+		endif
+
+		if CODE_6000
+; ----------------------------------------------------------------
+; Mapper 40's IRQ, from rcNmiDue while its counter runs: due (d6 and
+; Z clear), as m40IrqCheck has it for the interpreter, 36 lines after
+; the write that started it, if the I flag lets it in. rcNmiDue takes
+; it as it takes an NMI (in a routine's copy too: its RTI comes back
+; there, rcRti), to the IRQ handler, its RTI going on at d4.
+; ----------------------------------------------------------------
+
+rcM40Due:
+		tst.w	cpuModeIntDis(a4)
+		bne.s	.no
+		movem.l	d4-d5,-(sp)
+		jsr	ppuClock
+		sub.w	m40IrqLine(a4),d5
+		bpl.s	.since
+		add.w	mdLines(a4),d5
+.since:
+		cmpi.w	#36,d5
+		scc	d6			; (36 lines on: due)
+		movem.l	(sp)+,d4-d5
+		tst.b	d6
+		rts
+.no:
+		moveq	#0,d6
+		rts
 		endif
 
 ; ----------------------------------------------------------------
