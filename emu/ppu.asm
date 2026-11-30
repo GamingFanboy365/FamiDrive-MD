@@ -285,6 +285,13 @@ wrPPU_Scroll:
 		emuNext
 
 .vertical:
+		tst.w	ppuScrollSet(a4)	; the frame's first whole scroll,
+		bne.s	.not_first		; before a sprite 0 poll: the top's,
+		tst.w	ppuSp0State(a4)		; and when (a change just after it
+		bne.s	.not_first		; is the top's too: ppuXChanged)
+		bsr.w	ppuLine
+		move.w	d5,(RAM_HsTopLine).w
+.not_first:
 		move.w	#1,ppuScrollSet(a4)
 		addq.w	#8,d4
 		lsl.b	#1,d6
@@ -312,8 +319,12 @@ wrPPU_Scroll:
 ; on the NES too, and games set it again after). After that, a
 ; change starts a split at the line the NES would be on (ppuLine),
 ; unless it comes from $2006. Changes within 4 lines (the X, then
-; $2000's nametable bit) make one split. hsBuild turns them into
-; the MD's line scroll table.
+; $2000's nametable bit) make one split, and one within 4 lines of the
+; top's, before any split, is the top's too: Castlevania II sets $2005,
+; then $2000's nametable bit, at the end of its VBlank work, which here
+; takes until a few lines into the screen, and its top 7 lines showed
+; the other nametable. hsBuild turns them into the MD's line scroll
+; table.
 ;
 ; d6.w - 0: don't start a split
 ; Uses d4-d6, a5. Call with interrupts off.
@@ -338,6 +349,17 @@ ppuXChanged:
 		beq.s	.same			; (games set it right after)
 		movem.l	d0/d5,-(sp)
 		bsr.w	ppuLine
+		tst.w	hsCurN(a4)		; no split yet, and the top's set
+		bne.s	.not_top		; within 4 lines of now: the top's
+		tst.w	ppuSp0State(a4)		; (no sprite 0 poll either)
+		bne.s	.not_top
+		move.w	d5,d0
+		sub.w	(RAM_HsTopLine).w,d0
+		cmpi.w	#4,d0
+		bhi.s	.not_top
+		movem.l	(sp)+,d0/d5
+		bra.s	.top
+.not_top:
 		tst.w	d5			; past the bottom (a very slow frame)
 		bmi.s	.set
 		move.w	d4,vdpScrlX(a4)
@@ -385,6 +407,8 @@ ppuXChanged:
 		move.w	d4,hsTopCur+2(a4)
 		move.w	d4,vdpScrlX(a4)
 		move.w	d4,vdpScrlX+2(a4)
+		bsr.w	ppuLine			; (when: for a change just after it)
+		move.w	d5,(RAM_HsTopLine).w
 		rts
 
 ; ----------------------------------------------------------------
@@ -552,6 +576,7 @@ ppuFrameStart:
 		clr.w	irqHeld(a4)
 		endif
 		clr.w	hsCurN(a4)
+		move.w	#$7FFF,(RAM_HsTopLine).w	; (none yet: ppuXChanged)
 		clr.w	ppuSp0State(a4)
 		clr.l	ppuRdSite(a4)
 		clr.l	ppuRdSite2(a4)

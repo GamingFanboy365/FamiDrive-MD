@@ -90,7 +90,12 @@ RAM_EmuLoop	ds.w 3
 RAM_RcStack	ds.l 1			; recompiled code: stack at dispatch (emu/recomp.asm)
 RAM_HintCount	ds.w 1			; line interrupts taken (MD_Hint, ppuMeasureLines)
 RAM_NmiVbls	ds.b 1			; VBlanks that came in the NMI handler since it was taken (MD_Vint: $2001)
+		ds.b 1
+RAM_HsTopLine	ds.w 1			; the NES line the top's X scroll was last set at, this game frame (ppuXChanged)
 		finish
+		if RAM_HsTopLine+2>RAM_Fami_RAM
+		error "the variables after RAM_EmuLoop run into the NES's RAM"
+		endif
 
 ; The interpreter's hold of an NMI until the game's own code waits for it
 ; (emuLoopHold), in the recompiled code's RTS caches' RAM.
