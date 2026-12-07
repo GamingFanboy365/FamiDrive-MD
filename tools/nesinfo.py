@@ -112,7 +112,7 @@ with open(sys.argv[2], 'w') as out:
 
 # MD tiles: 4 bits a pixel, the leftmost in the high bits (as ppuChrSpread in
 # emu/ppu_tables.asm makes them); NES colors 0-3, sprites' opaque ones +8
-if mapper in (1, 4) and chr8 and len(rom) >= 16 + prg16 * 0x4000 + chr8 * 0x2000:
+if mapper in (1, 4, 5) and chr8 and len(rom) >= 16 + prg16 * 0x4000 + chr8 * 0x2000:
     chr_rom = rom[16 + prg16 * 0x4000:16 + prg16 * 0x4000 + chr8 * 0x2000]
     spread = [sum((b >> k & 1) << (4 * k) for k in range(8)) for b in range(256)]
     bg, spr = bytearray(), bytearray()

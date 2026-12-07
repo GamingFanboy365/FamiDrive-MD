@@ -239,7 +239,11 @@ class Prg:
 	last two are at $C000 and $E000. The fixed banks are unit 'F', and
 	each bank b at $A000 and at r6 is unit ('A', b) and ('C', b). Each
 	sees the fixed banks, but not the other slot: like the fixed
-	code's, its calls there go by the bank there."""
+	code's, its calls there go by the bank there.
+	MMC5 (mmc5, in PRG mode 2 as Castlevania III uses it) is taken as
+	MMC3 in PRG mode 1, but its 'A' slot is the 16 KB at $8000-$BFFF
+	($5115: unit ('A', b) is banks b and b + 1, b even), R6's the 8 KB
+	at $C000 ($5116), and only the last bank, at $E000, is fixed."""
 	def __init__(self, rom, unit=None):
 		if rom[:4] != b'NES\x1a':
 			sys.exit('recomp6502: not an iNES file')
@@ -247,27 +251,50 @@ class Prg:
 		if rom[7] & 0x0C != 0x08 and any(rom[12:16]):
 			hi = 0			# junk in old headers ("DiskDude!"), as md.asm does
 		self.mapper = rom[6] >> 4 | hi
-		if self.mapper not in (0, 1, 2, 3, 4, 40, 71):
+		if self.mapper not in (0, 1, 2, 3, 4, 5, 40, 71):
 			sys.exit('recomp6502: mapper %d is not supported' % self.mapper)
-		self.banked = self.mapper in (1, 2, 4, 71)
+		self.banked = self.mapper in (1, 2, 4, 5, 71)
 		prg = rom[16:16 + rom[4] * 0x4000]
 		self.m40 = self.mapper == 40
+		self.mmc5 = self.mapper == 5
 		if self.m40:
 			# Mapper 40 (Super Mario Bros. 2's cartridge conversion): one
 			# unit, of the fixed 8 KB banks, 6 at $6000 (code, as ROM:
 			# RAM_Fami_WRAM has a copy), 4 at $8000, 5 at $A000 and 7 at
-			# $E000. The bank at $C000 switches (PRG_IMAGES): its code
-			# isn't translated, its bytes are read as the bank there's
+			# $E000. The bank at $C000 switches (PRG_IMAGES; the game
+			# picks banks 0-3 there): the code in it where all four have
+			# the same bytes (runs of 32 or more: its sound code, at
+			# $D2A0-$DFFF, and more) is this unit's too, as theirs. The
+			# rest of it is each bank's own: unit ('B', n) is bank n's,
+			# its code dispatched by the bank there (rcBankTables), and
+			# it sees the fixed banks too.
 			self.prg8 = self.prg32 = self.irq = False
 			self.r6, self.nmi_tail = 0x8000, 0
-			self.banks, self.banks8, self.unit = len(prg) // 0x4000, len(prg) // 0x2000, None
+			self.banks, self.banks8, self.unit = len(prg) // 0x4000, len(prg) // 0x2000, unit
 			bank = lambda n: prg[n * 0x2000:(n + 1) * 0x2000]
-			self.data = bank(6) + bank(4) + bank(5) + bytes(0x2000) + bank(7)	# ($6000-$FFFF)
+			cs = [bank(n) for n in range(4)]
+			self.data = bank(6) + bank(4) + bank(5) + cs[unit[1] if unit else 0] + bank(7)	# ($6000-$FFFF)
 			self.fixed, self.lo, self.hi, self.mask = None, 0x6000, 0xFFFF, None
-			self.regions, self.slot, self.peers = [(0x6000, 0xBFFF), (0xE000, 0xFFFF)], 'F', []
+			shared, k = [], 0
+			while k < 0x2000:
+				e = k
+				while e < 0x2000 and all(c[e] == cs[0][e] for c in cs):
+					e += 1
+				if e - k >= 32:
+					shared.append((0xC000 + k, 0xC000 + e - 1))
+				k = e + 1
+			self.peers = []
+			if unit is None:
+				self.regions, self.slot = [(0x6000, 0xBFFF)] + shared + [(0xE000, 0xFFFF)], 'F'
+			else:
+				self.regions, self.slot, lo = [], 'B', 0xC000
+				for a, b in shared + [(0xE000, 0xE000)]:
+					if a > lo:
+						self.regions.append((lo, a - 1))
+					lo = b + 1
 			return
-		self.prg8 = self.mapper == 4 and (mmc3_mode1(prg) or mmc3_apart(prg))
-		self.r6 = 0xC000 if self.mapper == 4 and mmc3_mode1(prg) else 0x8000
+		self.prg8 = self.mapper == 4 and (mmc3_mode1(prg) or mmc3_apart(prg)) or self.mmc5
+		self.r6 = 0xC000 if self.mapper == 4 and mmc3_mode1(prg) or self.mmc5 else 0x8000
 		self.irq = self.mapper == 4 and mmc3_irq(prg)
 		self.nmi_tail = nmi_tail(prg)
 		self.prg32 = self.mapper == 1 and mmc1_32k(prg)
@@ -283,8 +310,13 @@ class Prg:
 		if self.prg8:
 			self.fixed = prg[-0x4000:]	# $8000-$9FFF, then $E000-$FFFF (mode 0: $C000-$FFFF)
 			if unit in (None, 'F'):
-				self.data, self.slot = self.fixed, 'F'
-				self.regions = [(0x8000, 0x9FFF), (0xE000, 0xFFFF)] if self.r6 == 0xC000 else [(0xC000, 0xFFFF)]
+				self.data, self.slot = self.fixed[0x2000:] if self.mmc5 else self.fixed, 'F'
+				self.regions = [(0xE000, 0xFFFF)] if self.mmc5 else \
+					[(0x8000, 0x9FFF), (0xE000, 0xFFFF)] if self.r6 == 0xC000 else [(0xC000, 0xFFFF)]
+			elif self.mmc5 and unit[0] == 'A':	# (MMC5: the 16 KB of banks b, b + 1)
+				self.slot, b = unit
+				self.data = prg[b * 0x2000:(b + 2) * 0x2000]
+				self.regions = [(0x8000, 0xBFFF)]
 			else:
 				self.slot, b = unit
 				self.data = prg[b * 0x2000:(b + 1) * 0x2000]
@@ -314,17 +346,17 @@ class Prg:
 		if self.prg32:
 			return 'B'
 		if self.m40:
-			return 'F' if self.has(a) else 'B'
+			return self.slot if self.has(a) else 'BF'[self.slot == 'B']
 		if self.prg8:
-			if 0xA000 <= a < 0xC000:
+			if (0xA000 if not self.mmc5 else 0x8000) <= a < 0xC000:
 				return 'A'
 			return 'C' if self.r6 <= a < self.r6 + 0x2000 else 'F'
 		return 'F' if not self.banked or a >= 0xC000 else 'B'
 
 	def byte(self, a):
 		"""The byte at a, if this unit can know it."""
-		if self.m40:
-			return self.data[a - 0x6000] if self.has(a) else None
+		if self.m40:			# (a bank's unit: the fixed banks' bytes too)
+			return self.data[a - 0x6000] if self.has(a) or (self.unit and 0x6000 <= a <= 0xFFFF) else None
 		if a < 0x8000:
 			return None
 		if self.prg32:
@@ -335,7 +367,7 @@ class Prg:
 			if self.region(a) == 'F':		# (mode 1: $8000, $E000; 0: $C000)
 				return self.fixed[a - 0x8000 if a < 0xA000 else a - 0xC000]
 			lo = self.regions[0][0]
-			return self.data[a - lo] if self.slot != 'F' and lo <= a < lo + 0x2000 else None
+			return self.data[a - lo] if self.slot != 'F' and lo <= a < lo + len(self.data) else None
 		if not self.banked:
 			return self.data[a & self.mask]
 		if a > 0xFFFF:
@@ -595,30 +627,68 @@ def jump_tables(prg, insns, foreign=None, loads=None):
 		  'X': ('LDX', 'TAX', 'TSX', 'INX', 'DEX'), 'Y': ('LDY', 'TAY', 'INY', 'DEY')}
 
 	def stored_to(i):
-		"""Where a table load's value is stored: followed a few
-		instructions on, through JMPs, until stored or changed."""
-		r, pc = i.m[2], i.pc + i.n
+		"""Where a load's value is stored: followed a few instructions
+		on, through JMPs, until stored (not indexed) or changed. The
+		stores, (address, indexed), the last one not indexed if any."""
+		r, pc, sts = i.m[2], i.pc + i.n, []
 		for _ in range(8):
 			j = insns.get(pc)
 			if j is None or j.mode == 'rel' or j.m in ('JSR', 'RTS', 'RTI', 'BRK') or \
 			   (j.m == 'JMP' and j.mode != 'abs'):
-				return None
+				return sts
 			if j.m == 'ST' + r and j.mode in ('zp', 'abs'):
-				return j.arg
+				return sts + [(j.arg, False)]
+			if j.m == 'ST' + r and j.mode in ('zpx', 'zpy', 'absx', 'absy'):
+				sts.append((j.arg, True))
 			if j.m in WRITES[r] or (r == 'A' and j.mode == 'acc'):
-				return None
+				return sts
 			pc = j.arg if j.m == 'JMP' else pc + j.n
-		return None
+		return sts
+
+	# RAM arrays a jump pointer's bytes are copied from, LDA lo,X / STA ptr
+	# / LDA hi,X / STA ptr+1, as objects keep their routine's address
+	# (Mega Man 5's: $0588,X and $05A0,X, into $00 and $01 for JMP ($0000)):
+	# what is stored there is a jump's target too
+	alo, ahi = {}, {}		# array -> (slot, the loads' addresses)
+	for i in insns.values():
+		if i.m in ('LDA', 'LDX', 'LDY') and i.mode in ('zp', 'zpx', 'zpy', 'abs', 'absx', 'absy') and \
+		   i.arg + (0 if i.mode in ('zp', 'abs') else 255) < 0x800:
+			st = stored_to(i)
+			if st and not st[-1][1]:
+				a = st[-1][0]
+				if a in slots: alo.setdefault(i.arg, {}).setdefault(a, set()).add(i.pc)
+				if a - 1 in slots: ahi.setdefault(i.arg, {}).setdefault(a - 1, set()).add(i.pc)
+	arrays = {}			# low bytes' array -> high bytes'
+	for l in alo:
+		for h in ahi:
+			if l not in slots and l != h and any(abs(a - b) <= 16 for s in alo[l] if s in ahi[h]
+							     for a in alo[l][s] for b in ahi[h][s]):
+				arrays[l] = h
+	lo_key = {a: a for a in arrays}
+	hi_key = {h: l for l, h in arrays.items()}
+
+	def lo_slot(sts):
+		"""The slot (or array) stores (stored_to) fill the low byte of:
+		the slot the direct one fills (as before arrays), else an array"""
+		if sts and not sts[-1][1] and sts[-1][0] in slots:
+			return sts[-1][0]
+		return next((lo_key[a] for a, x in sts if a in lo_key), None)
+
+	def hi_slot(sts):
+		if sts and not sts[-1][1] and sts[-1][0] - 1 in slots:
+			return sts[-1][0] - 1
+		return next((hi_key[a] for a, x in sts if a in hi_key), None)
 
 	lo, hi = {}, {}			# slot -> {table: loads' addresses}
 	for i in insns.values():
 		if loads is not None and i.mode in ('absx', 'absy') and readable(i.arg) and not prg.const(i.arg):
 			loads.add(i.arg)
 		if i.m in ('LDA', 'LDX', 'LDY') and i.mode in ('absx', 'absy') and readable(i.arg):
-			s = stored_to(i)
-			if s is not None:
-				if s in slots: lo.setdefault(s, {}).setdefault(i.arg, set()).add(i.pc)
-				if s - 1 in slots: hi.setdefault(s - 1, {}).setdefault(i.arg, set()).add(i.pc)
+			st = stored_to(i)
+			s = lo_slot(st)
+			if s is not None: lo.setdefault(s, {}).setdefault(i.arg, set()).add(i.pc)
+			s = hi_slot(st)
+			if s is not None: hi.setdefault(s, {}).setdefault(i.arg, set()).add(i.pc)
 
 	def near(l, h, slot):
 		"""MMC3 PRG mode 1: are a load of the low bytes and one of the high
@@ -648,6 +718,43 @@ def jump_tables(prg, insns, foreign=None, loads=None):
 			if plausible_code(prg, a):
 				found.add(a)
 				rts.add(a)
+	# a jump pointer's two bytes stored as constants, LDA #lo / STA ptr /
+	# LDA #hi / STA ptr+1 (either way round, through any register), in a
+	# straight run, for a JMP (ptr) later, maybe after the bytes have been
+	# copied elsewhere and back (Mega Man 5's tasks: LDA #$DB / STA $94 /
+	# LDA #$46 / STA $93 / ... JSR $FEF3 starts one at $DB46, which its
+	# task loop's JMP ($0093) goes to), or into an array of them (its
+	# objects' next routine)
+	for pc in order:
+		reg, got, q = {}, {}, pc
+		for _ in range(6):
+			j = insns.get(q)
+			if j is None:
+				break
+			if j.m in ('LDA', 'LDX', 'LDY') and j.mode == 'imm':
+				reg[j.m[2]] = j.arg
+			elif j.m in ('STA', 'STX', 'STY') and j.mode in ('zp', 'abs', 'zpx', 'zpy', 'absx', 'absy'):
+				r = j.m[2]
+				st = [(j.arg, j.mode not in ('zp', 'abs'))]
+				if r in reg:
+					if lo_slot(st) is not None:
+						got[(lo_slot(st), 0)] = reg[r]
+					if hi_slot(st) is not None:
+						got[(hi_slot(st), 1)] = reg[r]
+			elif j.mode == 'rel' or j.m in ('JSR', 'JMP', 'RTS', 'RTI', 'BRK', 'PLA', 'PLP'):
+				break
+			else:
+				for r, ms in WRITES.items():
+					if j.m in ms or (r == 'A' and j.mode == 'acc'):
+						reg.pop(r, None)
+			if j.succ != [q + j.n]:
+				break
+			q += j.n
+		for s, k in got:
+			if k == 0 and (s, 1) in got:
+				a = got[(s, 0)] | got[(s, 1)] << 8
+				if a >= CODE_LO and plausible_code(prg, a):
+					found.add(a)
 	for l, h, add in pairs:
 		if not (prg.const(l) and prg.const(h)):
 			if not (prg.const(l) or prg.const(h)) and prg.region(l) == prg.region(h):
@@ -657,7 +764,7 @@ def jump_tables(prg, insns, foreign=None, loads=None):
 		if h == l + 1:			# interleaved: low, high, low, high...
 			step, n = 2, 64
 		else:
-			n = h - l if 0 < h - l <= 128 else 64
+			n = h - l if 0 < h - l <= 256 else 64
 		for k in range(0, n * step, step):
 			if not (prg.const(l + k) and prg.const(h + k)):
 				break
@@ -727,8 +834,10 @@ def rel_target(prg, a):
 
 def sane_address(a):
 	"""Could code use absolute address a: RAM, the PPU's and APU's
-	registers, PRG RAM or PRG-ROM (not mirrors or open bus)?"""
-	return a < 0x800 or 0x2000 <= a <= 0x2007 or 0x4000 <= a <= 0x4017 or a >= 0x6000
+	registers, PRG RAM or PRG-ROM (not mirrors or open bus)? And MMC5's
+	registers and ExRAM, in an MMC5 game."""
+	return a < 0x800 or 0x2000 <= a <= 0x2007 or 0x4000 <= a <= 0x4017 or a >= 0x6000 or \
+		MMC5[0] and 0x5000 <= a < 0x6000
 
 
 def code_at(prg, a, count=10):
@@ -833,6 +942,37 @@ def slot_homes(rom):
 	return homes
 
 
+def mmc5_slots(rom):
+	"""MMC5 (as prg8): the units of its slots, and those of them with no
+	sign of code (as slot_homes' None: only where the fixed code goes
+	there, prg8_units). A 16 KB at $8000-$BFFF for each even bank b
+	('A', b: b and b + 1), with code if its JSRs and JMPs into it go to
+	what looks like code there more than not (slot_homes' score); the
+	8 KB at $C000 of each bank whose JSRs and JMPs into $C000-$DFFF
+	score more so than those into its place in its 16 KB (Castlevania
+	III's bank 30; its other one there, 7, is data)."""
+	def score(u, lo, hi):
+		n = 0
+		for k in range(len(u.data) - 2):
+			t = u.data[k + 1] | u.data[k + 2] << 8
+			if u.data[k] in (0x20, 0x4C) and u.has(t) and lo <= u.lo + k < hi:
+				n += 1 if code_at(u, t) else -1
+		return n
+	units, data = [], set()
+	nb = rom[4] * 2
+	for b in range(0, nb - 1, 2):
+		u = Prg(rom, ('A', b))
+		units.append(u.unit)
+		if score(u, 0x8000, 0xC000) <= 0:
+			data.add(u.unit)
+	for b in range(nb - 1):
+		c, a = Prg(rom, ('C', b)), Prg(rom, ('A', b & ~1))
+		half = 0x8000 + (b & 1) * 0x2000
+		if score(c, 0xC000, 0xE000) > max(0, score(a, half, half + 0x2000)):
+			units.append(c.unit)
+	return units, data
+
+
 def table_code(u, at, there):
 	"""slot_homes: how many addresses in the table at at look like code
 	(code_at) in u's slot, or in the other slot in one of the banks
@@ -856,6 +996,7 @@ def table_code(u, at, there):
 TOP = (0, 255)
 RET_CACHES = [0]			# return caches given out (RAM_RcRet: 120)
 NEST = [True]				# NMIs taken in routine copies come back to them (nest_ok)
+MMC5 = [False]				# the game's mapper is MMC5 (mapper_write)
 
 
 def nest_ok(prg, u):
@@ -866,13 +1007,15 @@ def nest_ok(prg, u):
 	it) has to be translated code's (rcRti) to come back. So not if
 	the handlers' code from the NMI vector, and the IRQ's where the
 	mapper has an IRQ (or the code runs BRK), in this unit (the fixed
-	code) and the routines it calls there, reads the stack pointer
-	(TSX: it might look below its own frame, where a light copy's
-	caller pushed no return address) or goes to code the interpreter
-	runs (RAM, or its own that isn't translated). A computed jump there
-	may go to any jump table's code it has."""
+	code) and the routines it calls there, and where those return to,
+	reads the stack pointer (TSX: it might look below its own frame,
+	where a light copy's caller pushed no return address) or goes to
+	code the interpreter runs (RAM, or its own that isn't translated;
+	an unofficial opcode is taken for data that a branch always taken
+	skips). A computed jump there may go to any jump table's code it
+	has."""
 	insns, vec = u['insns'], u['vectors']
-	work, seen = [vec[0]] + ([vec[2]] if prg.irq else []), set()
+	work, seen = [vec[0]] + ([vec[2]] if prg.irq or prg.mmc5 else []), set()
 	while work:
 		pc = work.pop()
 		if pc in seen:
@@ -883,11 +1026,16 @@ def nest_ok(prg, u):
 		if not prg.has(pc):
 			continue			# a bank's code, translated there
 		i = insns.get(pc)
+		if i is None and prg.m40 and 0xC000 <= pc < 0xE000:
+			continue			# (mapper 40: the banks' own, there)
+		if i is None and prg.byte(pc) not in OPS:
+			continue			# (data)
 		if i is None or i.m == 'TSX':
 			return False
 		work += [t for t in i.succ if t is not None]
-		if i.m == 'JSR':
-			work.append(i.arg)
+		if i.m == 'JSR':			# and where it returns (a jump
+			work.append(i.arg)		# engine's: its table's code)
+			work += [i.pc + i.n] if i.table is None else i.table
 		elif i.m == 'BRK':
 			work.append(vec[2])
 		elif i.m == 'JMP' and i.mode == 'ind':
@@ -1097,9 +1245,11 @@ def copy_liveness(insns, body, ctx, live_in, sums):
 
 
 def mapper_write(i):
-	"""Can i write to $8000-$FFFF, a mapper's registers?"""
+	"""Can i write to $8000-$FFFF, a mapper's registers? (MMC5: or to its
+	PRG banks' at $5115 and $5116.)"""
 	return i.m in ('STA', 'STX', 'STY', 'INC', 'DEC', 'ASL', 'LSR', 'ROL', 'ROR') and \
-	       i.mode in ('abs', 'absx', 'absy') and i.arg + (0 if i.mode == 'abs' else 255) >= 0x8000
+	       i.mode in ('abs', 'absx', 'absy') and (i.arg + (0 if i.mode == 'abs' else 255) >= 0x8000 or
+						     MMC5[0] and i.arg <= 0x5116 and i.arg + (0 if i.mode == 'abs' else 255) >= 0x5115)
 
 
 def clean_routines(insns, switching=(), ext_sum=()):
@@ -1627,12 +1777,17 @@ class Gen:
 			return False
 		if i.mode == 'abs' and self.prg.mapper == 1 and i.arg < 0xE000:
 			return False		# (MMC1: only its PRG register, $E000-$FFFF)
+		if i.mode == 'abs' and self.prg.mmc5 and i.arg not in (0x5115, 0x5116):
+			return False		# (MMC5: $5115 switches the 16 KB at $8000, $5116 the 8 KB at $C000)
 		regs = self.mmc3_regs(i) if self.prg.prg8 else None
 		return regs is None or max(regs) >= 6
 
 	def mmc3_regs(self, i):
 		"""The MMC3 registers (0-7) a store to $8001 can go to, from what
-		$8000 holds there (mmc3_select), or None if that isn't known."""
+		$8000 holds there (mmc3_select), or None if that isn't known.
+		MMC5: $5115 is as R7 (the 'A' slot), $5116 as R6."""
+		if self.prg.mmc5 and i.mode == 'abs' and i.arg in (0x5115, 0x5116):
+			return {7 if i.arg == 0x5115 else 6}
 		if not (i.mode == 'abs' and self.prg.mapper == 4 and i.arg >= 0x8000 and i.arg & 0xE001 == 0x8001):
 			return None
 		sel = self.mmc3_select(i)
@@ -1661,7 +1816,11 @@ class Gen:
 		self.sj += 1
 		miss, k = 'Sj%d' % self.sj, (t & 0x1FFF) * 4
 		lines = ['movea.l (RAM_RcStack).w,sp'] if self.fast and (self.fast.get('routine') or self.fast.get('rf')) else []
-		if s == 'A':
+		if s == 'A' and self.prg.mmc5:	# (MMC5: its table is for all 16 KB, $8000-$BFFF)
+			k = (t & 0x3FFF) * 4
+			lines += ['movea.l rcCurTable(a4),a5'] + (['lea $7FFF(a5),a5', 'move.l %d(a5),d5' % (k - 0x7FFF)]
+								  if k >= 0x8000 else ['move.l %d(a5),d5' % k])
+		elif s == 'A':
 			lines += ['movea.l rcCurTable(a4),a5', 'lea $7FFF(a5),a5', 'move.l %d(a5),d5' % (k + 1)]
 		else:
 			lines += ['movea.l rcCurTableC(a4),a5', 'move.l %d(a5),d5' % k]
@@ -1815,11 +1974,27 @@ class Gen:
 		LDA flag / BEQ back. Leaving one ends a game frame, whether it
 		had to wait or not: returns the closing branches. A JMP to itself
 		(a game that runs in its NMI handler) counts the NMIs taken
-		there instead: returns those too."""
-		exits, jmps = set(), set()
+		there instead: returns those too. In an MMC5 game, so is a JMP
+		back over a few instructions that only work on zero page
+		(Castlevania III's at $E047 stirs its random number: INC $1F,
+		then $1F + $1A), but an NMI there is taken as elsewhere (rcNmi),
+		as the interpreter takes it: returns those apart. Tiny Toon
+		Adventures has the same loop, but its build is kept as it was."""
+		exits, jmps, counts = set(), set(), set()
 		for b in self.insns.values():
 			if b.m == 'JMP' and b.mode == 'abs' and b.arg == b.pc:
 				jmps.add(b.pc)
+			elif self.prg.mmc5 and b.m == 'JMP' and b.mode == 'abs' and 0 < b.pc - b.arg <= 16:
+				pc = b.arg
+				while pc < b.pc:
+					i = self.insns.get(pc)
+					if i is None or not (i.m in ('LDA', 'STA', 'INC', 'DEC', 'ADC', 'SBC', 'AND', 'ORA',
+								      'EOR', 'ASL', 'LSR', 'ROL', 'ROR') and i.mode in ('zp', 'imm')
+							     or i.m in ('CLC', 'SEC', 'NOP')):
+						break
+					pc += i.n
+				if pc == b.pc:
+					counts.add(b.arg)
 			if b.mode != 'rel' or b.decided or b.arg > b.pc or b.pc - b.arg > 8:
 				continue
 			pc, ok = b.arg, True
@@ -1831,7 +2006,7 @@ class Gen:
 				pc += i.n if i else 0
 			if ok and pc == b.pc:
 				exits.add(b.pc)
-		return exits, jmps
+		return exits, jmps, counts
 
 	def wait_heads(self):
 		"""Loops that wait for an NMI but aren't idle_loops' few loads and
@@ -1891,9 +2066,12 @@ class Gen:
 		copy in one), an NMI taken there comes back to it (rcNmiIn,
 		nest_ok)."""
 		k = 'In' if NEST[0] and self.fast and (self.fast.get('routine') or self.fast.get('rf')) else ''
-		w = 'tst.l' if self.prg.m40 else 'tst.w'	# (mapper 40: and its IRQ, m40IrqOn after each)
+		w = 'tst.l' if self.prg.m40 or self.prg.mmc5 else 'tst.w'	# (mapper 40: and its IRQ, m40IrqOn after
+										# each; MMC5: mmc5IrqArm, mmc5IrqArmW)
 		if t in self.idle_jmps:
 			return w + ' nmiWaitDue(a4)', 'jsr rcNmiIdle' + k
+		if t in self.idle_counts:
+			return w + ' FamiMdVint(a4)', 'jsr rcNmiCount' + k
 		if t in self.idle_heads:
 			return w + ' nmiWaitDue(a4)', 'jsr rcNmiWait' + k
 		return w + ' FamiMdVint(a4)', 'jsr rcNmi' + k
@@ -2225,6 +2403,17 @@ class Gen:
 				       'move.w %s,d4' % ro, 'move.w #1284,d5', 'move.w #-1280,d6', 'jsr rcDelay')
 			self.e('clr.b %s' % ri, 'clr.b %s' % ro)
 			self.save_nz()
+		elif i.pc in self.delays_pp:
+			# PHA, PLA, DEX (or DEY) and BNE back: as a delay loop, its
+			# byte pushed and pulled left on the stack, as the 6502 leaves it
+			d = self.delays_pp[i.pc]
+			r = 'd1' if d.m[2] == 'X' else 'd2'
+			if self.fast and self.fast.get('off', {}).get(r):
+				raise Unroll
+			self.e('swap d3', 'move.b d0,(a2,d3.w)', 'swap d3',
+			       'move.w %s,d4' % r, 'moveq #12,d5', 'moveq #-1,d6', 'jsr rcDelay', 'clr.b %s' % r)
+			if self.insns[i.pc + 3].live_out & (N | Z):	# (after the BNE)
+				self.save_nz()
 		elif i.pc in self.delays:
 			# a delay loop (to time a raster effect): its NES time moves
 			# the frame's clock on, and it takes none here
@@ -2722,6 +2911,10 @@ class Gen:
 		R0-R5 (CHR) the handler only if the bank changes, R6 and R7 (PRG
 		mode 0) the value put there, then mmc3Pair, and in PRG mode 1 the
 		bank's code and frame (prg1_switch) if it changes."""
+		if self.prg.mmc5 and i.mode == 'abs' and i.arg in (0x5115, 0x5116):
+			same = self.tag('Mb', i.pc)
+			self.e(*self.mmc5_switch(7 if i.arg == 0x5115 else 6, r, same), *self.after_switch(i), same + ':')
+			return True
 		if not (self.prg.mapper == 4 and i.mode == 'abs' and i.arg >= 0x8000):
 			return False
 		rng = self.ranges.get(i.pc)
@@ -2795,6 +2988,19 @@ class Gen:
 		return lines + ['move.l (a5)+,rcCurTableC(a4)', 'move.l (a5)+,rcCurCallC(a4)', 'move.l (a5)+,prgFrameC(a4)',
 				'move.l (a5),rcFrameC(a4)']
 
+	def mmc5_switch(self, n, r, same):
+		"""MMC5: $5115 (n 7, the 16 KB at $8000) or $5116 (n 6, the 8 KB at
+		$C000) gets r: as prg1_switch, from the bank's record, unless its
+		frame is the one there already (a1, prgFrameC: as mmc5WrPrg and
+		mmc3Prg1 have it, emu/memory.asm), then on at same."""
+		lines = ['moveq #prgBank8Mask,d6', 'and.b %s,d6' % r, 'lsl.w #4,d6', 'lea (rcBankRecs%s).l,a5' % 'CA'[n == 7],
+			 'adda.w d6,a5']
+		if n == 7:
+			return lines + ['cmpa.l 8(a5),a1', 'beq.s ' + same, 'move.l (a5)+,rcCurTable(a4)',
+					'move.l (a5)+,rcCurCallA(a4)', 'movea.l (a5)+,a1', 'move.l a1,cpuPrgImg(a4)', 'movea.l (a5),a0']
+		return lines + ['move.l 8(a5),d6', 'cmp.l prgFrameC(a4),d6', 'beq.s ' + same, 'move.l (a5)+,rcCurTableC(a4)',
+				'move.l (a5)+,rcCurCallC(a4)', 'move.l (a5)+,prgFrameC(a4)', 'move.l (a5),rcFrameC(a4)']
+
 	def apu_store(self, i, r):
 		"""A store of r to an APU register ($4000-$401F), in place of
 		wrTo_APU and its table (emu/memory.asm): the register and its
@@ -2817,23 +3023,29 @@ class Gen:
 		the address is, and for a nametable byte or palette entry
 		written as it is (games rewrite their status bars, palettes and
 		such each frame), nothing more; else the rest of wrPPU_Data for
-		a palette entry, a nametable byte or CHR RAM (emu/ppu.asm)."""
+		a palette entry, a nametable byte or CHR RAM (emu/ppu.asm). MMC5
+		goes by what the byte's page holds instead (rcMmc5Nt): the copy
+		at a3 has what was written at each address, which needn't be
+		what its page holds now."""
 		if i.mode != 'abs' or not 0x2000 <= i.arg < 0x4000 or i.arg & 7 != 7:
 			return False
 		kind = self.fast and self.fast.get('ppu_run')
+		nt = 'rcMmc5Nt' if self.prg.mmc5 else 'wrPPU_DataNt'
 		if kind:
 			# a loop's copy whose guard found every store's address in the
 			# nametables or every one in the palette (emit_versioned): the
 			# address in d4, the step in d6, kept around the handler
 			chg, back = self.tag('Pn', i.pc), self.tag('Pb', i.pc)
 			if kind == 'nt':
-				self.e('cmp.b (a3,d4.w),%s\t; (ppu run)' % r)
-				call = ['\t\tmove.b %s,d7' % r, '\t\tjsr wrPPU_DataNt\t; (a5 kept) (ppu run)']
+				if not self.prg.mmc5:
+					self.e('cmp.b (a3,d4.w),%s\t; (ppu run)' % r)
+				call = ['\t\tmove.b %s,d7' % r, '\t\tjsr %s\t; (a5 kept) (ppu run)' % nt]
 			else:
 				self.e('move.w d4,d5\t; (ppu run)', 'andi.w #$3F1F,d5', 'moveq #$3F,d7', 'and.b %s,d7' % r,
 				       'cmp.b (a3,d5.w),d7')
 				call = ['\t\tmove.w d5,d4\t; (ppu run)', '\t\tjsr wrPPU_DataPal\t; (a5 kept) (ppu run)']
-			self.e('bne.w %s' % chg, back + ':', 'add.w d6,d4\t; (ppu run)')
+			self.e('%s.w %s' % ('bra' if kind == 'nt' and self.prg.mmc5 else 'bne', chg), back + ':',
+			       'add.w d6,d4\t; (ppu run)')
 			self.stubs += [chg + ':', '\t\tmovem.l d4/d6/a5,-(sp)\t; (a5 kept) (ppu run)', *call,
 				       '\t\tmovem.l (sp)+,d4/d6/a5\t; (a5 kept) (ppu run)', '\t\tbra.w ' + back]
 			return True
@@ -2841,7 +3053,8 @@ class Gen:
 		call = self.kept_a5
 		self.e('move.w ppuAddrBase(a4),d4', 'move.w ppuAddrIncr(a4),d6', 'add.w d6,ppuAddrBase(a4)',
 		       'andi.w #$3FFF,d4', 'cmpi.w #$3F00,d4', 'bcc.s ' + pal, 'cmpi.w #$2000,d4', 'bcs.s ' + chr_,
-		       'cmp.b (a3,d4.w),%s' % r, 'beq.s ' + done, 'move.b %s,d7' % r, *call('wrPPU_DataNt'), 'bra.s ' + done,
+		       *([] if self.prg.mmc5 else ['cmp.b (a3,d4.w),%s' % r, 'beq.s ' + done]),
+		       'move.b %s,d7' % r, *call(nt), 'bra.s ' + done,
 		       pal + ':', 'andi.w #$3F1F,d4', 'moveq #$3F,d7', 'and.b %s,d7' % r, 'cmp.b (a3,d4.w),d7',
 		       'beq.s ' + done, *call('wrPPU_DataPal'), 'bra.s ' + done,
 		       chr_ + ':', 'move.b %s,d7' % r, *call('ppuChrRamWrite'), done + ':')
@@ -3947,6 +4160,21 @@ class Gen:
 				self.delays2[i.pc] = ('B', i.arg or 256)
 			self.delay_skip |= {i.pc + 2, i.pc + 5}
 			b.decided, b.succ = 'not', [b.pc + 2]
+		# and PHA, PLA, DEX or DEY, then BNE back to the PHA (Super Mario
+		# Bros. 2 (Japan)'s IRQ handler): 12 cycles a turn, A left on the
+		# stack's next byte
+		self.delays_pp = {}
+		for i in self.insns.values():
+			p, d, b = (self.insns.get(i.pc + k) for k in (1, 2, 3))
+			if i.m != 'PHA' or p is None or p.m != 'PLA' or d is None or d.m not in ('DEX', 'DEY') or \
+			   b is None or b.m != 'BNE' or b.arg != i.pc or b.decided is not None:
+				continue
+			inside = {i.pc + 1, i.pc + 2, i.pc + 3}
+			if any(ext.get(t, set()) - {b.pc} for t in inside) or inside & (set(self.entries) | set(self.tables)):
+				continue	# entered partway from elsewhere
+			self.delays_pp[i.pc] = d
+			self.delay_skip |= {i.pc + 1, i.pc + 2}
+			b.decided, b.succ = 'not', [b.pc + 2]
 		self.out.append('rcCode:')
 		self.prologued = set()
 		self.xc = False
@@ -3972,7 +4200,7 @@ class Gen:
 		self.counted = self.counted_loops()
 		self.loopy = self.loop_edges()
 		self.pha_paired = self.pha_pairs()
-		self.idle_exits, self.idle_jmps = self.idle_loops()
+		self.idle_exits, self.idle_jmps, self.idle_counts = self.idle_loops()
 		self.idle_heads = {self.insns[b].arg for b in self.idle_exits} | self.wait_heads()
 		memo = {}
 		self.callable = {}
@@ -4063,11 +4291,12 @@ class Gen:
 				self.emit_routine(f, 'X')
 		# dispatch table: PRG offset -> code, and before it, rcSafe's
 		# address, less its first byte's index (see below)
-		size = len(self.prg.data)
+		size = len(self.prg.data) if not (self.prg.m40 and self.prg.unit) else 0x2000
 		addrs = [a for lo, hi in self.prg.regions for a in range(lo, hi + 1)] if self.prg.banked else \
-			[0x10000 - size + o for o in range(size)]	# (MMC3 prg8's fixed code, in its regions)
+			[0x10000 - size + o for o in range(size)] if not (self.prg.m40 and self.prg.unit) else \
+			list(range(0xC000, 0xE000))	# (MMC3 prg8's fixed code, in its regions; mapper 40's banks: $C000-$DFFF)
 		safe_bit = (lambda a: a & 0x3FFF) if self.prg.banked and not self.prg.prg32 else \
-			(lambda a: a - 0x6000) if self.prg.m40 else (lambda a: a & self.prg.mask)
+			(lambda a: a - (0xC000 if self.prg.unit else 0x6000)) if self.prg.m40 else (lambda a: a & self.prg.mask)
 		first = min(safe_bit(a) for a in addrs) & ~7
 		self.out += ['', '\t\talign 4', '\t\tdc.l rcSafe-$%X' % (first >> 3), 'rcTable:']
 		for off in range(0, size, 8):
@@ -4433,19 +4662,24 @@ def prg8_units(rom, extra):
 	the jump tables they load from its slot, as they are in the bank
 	(slot_table), until no unit's code goes anywhere new. Returns the
 	output and the units."""
-	homes = slot_homes(rom)
 	fixed = Prg(rom, 'F')
-	# (a bank with no sign of code, mostly data, in both slots: only where
-	# the fixed code goes there, whatever bank is there, and its bytes look
-	# like code for longer, as Mega Man 3's stage banks' routine at $9C00:
-	# its translated code's table takes 32 KB)
-	slots = [Prg(rom, (s, b)) for s in 'AC' for b in sorted(homes) if homes[b] in (s, None)]
-	data = {b.unit for b in slots if homes[b.unit[1]] is None}
+	if fixed.mmc5:
+		units, data = mmc5_slots(rom)
+		slots = [Prg(rom, k) for k in units]
+	else:
+		homes = slot_homes(rom)
+		# (a bank with no sign of code, mostly data, in both slots: only where
+		# the fixed code goes there, whatever bank is there, and its bytes look
+		# like code for longer, as Mega Man 3's stage banks' routine at $9C00:
+		# its translated code's table takes 32 KB)
+		slots = [Prg(rom, (s, b)) for s in 'AC' for b in sorted(homes) if homes[b] in (s, None)]
+		data = {b.unit for b in slots if homes[b.unit[1]] is None}
 	fixed.peers = slots
 	for b in slots:
 		b.peers = [fixed] + [p for p in slots if p.slot != b.slot]
 	r6 = fixed.r6
-	win = {'F': tuple((lo, hi + 1) for lo, hi in fixed.regions), 'A': ((0xA000, 0xC000),), 'C': ((r6, r6 + 0x2000),)}
+	win = {'F': tuple((lo, hi + 1) for lo, hi in fixed.regions), 'A': ((0x8000 if fixed.mmc5 else 0xA000, 0xC000),),
+	       'C': ((r6, r6 + 0x2000),)}
 	into = {s: set() for s in 'FAC'}
 	fin = {s: set() for s in 'AC'}		# (where the fixed code goes)
 	tab = {b.unit: set() for b in slots}	# and into each bank, from its jump tables other units load
@@ -4550,13 +4784,74 @@ def prg8_units(rom, extra):
 	while n < fixed.banks8:
 		n *= 2			# (the banks, rounded up as prgBank8Mask in md.asm)
 	out += ['', '; each bank\'s code at $A000 and at $%04X, by the bank there: its record' % r6, '\t\talign 4']
-	for s, less in (('A', '-$8000'), ('C', '')):
+	# (MMC5: at $8000, the 16 KB of the even bank and the next, its table
+	# for all of it, and that bank's frame, as mmc5WrPrg's)
+	ka = (lambda b: b & ~1) if fixed.mmc5 else (lambda b: b)
+	for s, less, key in (('A', '' if fixed.mmc5 else '-$8000', ka), ('C', '', lambda b: b)):
 		out += ['rcBankRecs%s:' % s] + ['\t\tdc.l %s%s,%s,PRG_FRAMES+$%X,PRG_FRAMES+$%X' % (
-			'%s%d_rcTable' % (s, b) if (s, b) in have else 'rcNoTable', less,
-			'%s%d_rcCalls' % (s, b) if (s, b) in have else 'rcNoCalls', b * 0x8000, b * 0x8000 + 0x8000)
+			'%s%d_rcTable' % (s, key(b)) if (s, key(b)) in have else 'rcNoTable', less,
+			'%s%d_rcCalls' % (s, key(b)) if (s, key(b)) in have else 'rcNoCalls', key(b) * 0x8000, key(b) * 0x8000 + 0x8000)
 			for b in range(n)]
-	out += ['rcNoTable:', '\t\trept $2000/8', '\t\tdc.l 0,0,0,0,0,0,0,0', '\t\tendm']	# (a bank with no code there)
+	out += ['rcNoTable:', '\t\trept $%X/8' % (0x4000 if fixed.mmc5 else 0x2000), '\t\tdc.l 0,0,0,0,0,0,0,0',
+		'\t\tendm']	# (a bank with no code there)
 	out += ['rcNoCalls:', '\t\trept %d' % max([k + 1 for s, k in dyn.values()] + [1]), '\t\tdc.l 0', '\t\tendm']
+	return out, units
+
+
+def m40_units(rom, fixed, extra):
+	"""Mapper 40: the fixed banks' code (with the code all the banks at
+	$C000 share), and each of those banks' own at $C000 (unit ('B', n))
+	from where other code goes there, as for banks at $8000 (main).
+	Returns the output and the units."""
+	banks = [Prg(rom, ('B', n)) for n in range(4)]
+	fixed.peers = banks
+	for b in banks:
+		b.peers = [fixed]
+
+	def goes(u, own):		# where u's code goes outside its own
+		ts = {a for a in u['tables'] if not own(a)}
+		for i in u['insns'].values():
+			ts |= {t for t in i.succ if t is not None and not own(t)}
+			if i.m == 'JSR' and not i.table and i.arg >= CODE_LO and not own(i.arg):
+				ts.add(i.arg)
+		return ts
+	back = set()
+	while True:
+		uf = analyze(fixed, extra, sorted(back))
+		into = {a for a in goes(uf, fixed.has) if 0xC000 <= a < 0xE000}
+		ubs = [analyze(b, [], sorted(a for a in into if b.has(a) and code_at(b, a)), uf['insns']) for b in banks]
+		more = set().union(*({a for a in goes(ub, b.has) if fixed.has(a)} for b, ub in zip(banks, ubs))) - back
+		if not more:
+			break
+		back |= more
+	for b, ub in zip(banks, ubs):	# (its code goes on in the bank there, wherever it is)
+		for i in ub['insns'].values():
+			if mapper_write(i) and i.arg + (0 if i.mode == 'abs' else 255) >= 0xE000:
+				print('recomp6502: $%04X in bank %d at $C000 may switch it' % (i.pc, b.unit[1]), file=sys.stderr)
+	# flags live where one unit's code goes to another's (main)
+	us, ents = [uf] + ubs, [back] + [ub['entries'] for ub in ubs]
+	facts = [(None, None, None) for _ in us]
+	for _ in range(10):
+		lives = [unit_liveness(u, e, f) for u, e, f in zip(us, ents, facts)]
+		new = list(zip(*cross_flags(us, lives)))
+		if new == facts:
+			break
+		facts = new
+	NEST[0] = nest_ok(fixed, uf)
+	g = generate(fixed, uf, back, (), facts[0])
+	out, units = list(g.out), [(uf, g)]
+	for n, (b, ub) in enumerate(zip(banks, ubs)):
+		ext_calls = {}		# (the fixed code is always there to return to)
+		for i in uf['insns'].values():
+			if i.m == 'JSR' and not i.table and i.arg in ub['insns'] and i.pc + 3 in uf['insns']:
+				ext_calls.setdefault(i.arg, set()).add(i.pc)
+		gb = generate(b, ub, ub['entries'], uf['insns'], facts[n + 1], (), None, ext_calls)
+		out += [''] + prefixed(gb.out, 'B%d_' % n)
+		units.append((ub, gb))
+	# each bank's code at $C000, by the bank there (rcDispatch: rcCurTable,
+	# set by prgSwitch; 4-7 have none)
+	out += ['', '\t\talign 4', 'rcBankTables:'] + ['\t\tdc.l B%d_rcTable' % n for n in range(4)] + \
+	       ['\t\tdc.l rcNoTable'] * 4 + ['rcNoTable:', '\t\trept $2000/8', '\t\tdc.l 0,0,0,0,0,0,0,0', '\t\tendm']
 	return out, units
 
 
@@ -4571,6 +4866,7 @@ def main():
 	sys.argv[1:] = args
 	rom = open(sys.argv[1], 'rb').read()
 	prg = Prg(rom)
+	MMC5[0] = prg.mmc5
 	if prg.m40:
 		global CODE_LO
 		CODE_LO = 0x6000
@@ -4584,7 +4880,9 @@ def main():
 				extra.append(min(v))
 	if prg.nmi_tail:		# (the work an NMI handler goes on to after its RTI)
 		extra.append(prg.nmi_tail)
-	if not prg.banked:
+	if prg.m40:
+		out, units = m40_units(rom, prg, extra)
+	elif not prg.banked:
 		u = analyze(prg, extra)
 		NEST[0] = nest_ok(prg, u)
 		g = generate(prg, u)

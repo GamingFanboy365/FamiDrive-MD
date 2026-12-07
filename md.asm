@@ -20,12 +20,13 @@ PALETTE		equ 0			; 1: the NES palette of out/palette.asm (build.sh --palette)
 		include	"system/md/const.asm"	; RAM / Variables are here
 		include	"system/md/map.asm"	; Genesis hardware map
 		include	"out/nes_info.asm"	; the NES ROM's mapper and PRG size (tools/nesinfo.py)
-PRG_BANKED	equ (NES_MAPPER=1)||(NES_MAPPER=2)||(NES_MAPPER=4)||(NES_MAPPER=40)||(NES_MAPPER=71)	; PRG-ROM in 16 KB banks: PRG_IMAGES
+MMC5		equ NES_MAPPER=5	; MMC5 (Castlevania III): PRG mode 2 in PRG_FRAMES, CHR's 1 KB banks for sprites and BG apart (mmc5Write)
+PRG_BANKED	equ (NES_MAPPER=1)||(NES_MAPPER=2)||(NES_MAPPER=4)||MMC5||(NES_MAPPER=40)||(NES_MAPPER=71)	; PRG-ROM in 16 KB banks: PRG_IMAGES
 CODE_6000	equ NES_MAPPER=40		; mapper 40: PRG-ROM at $6000-$7FFF, with code (RAM_Fami_WRAM, pcGo, pcOf)
-CHR_BANKED	equ ((NES_MAPPER=1)||(NES_MAPPER=4))&&(NES_CHR8<>0)	; CHR-ROM in banks: MD tiles made with the ROM (CHR_MD, chrUpdate)
+CHR_BANKED	equ ((NES_MAPPER=1)||(NES_MAPPER=4)||MMC5)&&(NES_CHR8<>0)	; CHR-ROM in banks: MD tiles made with the ROM (CHR_MD, chrUpdate)
 MMC1_32K	equ (NES_MAPPER=1)&&(NES_MMC1_32K<>0)	; MMC1 in its PRG modes 0-1: PRG_IMAGES are its 32 KB banks
-PRG_8K		equ (NES_MAPPER=4)&&((NES_MMC3_PRG1<>0)||(NES_MMC3_PRG8<>0))	; MMC3, R6's and R7's 8 KB banks apart: PRG_FRAMES
-		if NES_MMC3_PRG1<>0
+PRG_8K		equ ((NES_MAPPER=4)&&((NES_MMC3_PRG1<>0)||(NES_MMC3_PRG8<>0)))||MMC5	; MMC3, R6's and R7's 8 KB banks apart: PRG_FRAMES
+		if (NES_MMC3_PRG1<>0)||MMC5
 PRG_R6		equ $C000		; where R6's bank is: PRG mode 1 (R7's at $A000, the last two at $8000 and $E000),
 		else
 PRG_R6		equ $8000		; or mode 0 (R7's at $A000, the last two at $C000 and $E000)
@@ -180,6 +181,8 @@ FamiMdVint	ds.w 1
 		if CODE_6000
 m40IrqOn	ds.w 1			; mapper 40: 1 while its IRQ counter runs (translated code's
 					; NMI checks see it: tst.l FamiMdVint, rcNmiDue)
+		elseif MMC5&&RECOMP
+mmc5IrqArm	ds.w 1			; MMC5, recompiled: mmc5IrqArm, here for the same (rcMmc5Due)
 		endif
 FamiPPUVint	ds.w 1
 ppuChrRam	ds.w 1			; 1 - pattern tables are CHR-RAM
@@ -195,7 +198,7 @@ vdpSprWords2	ds.w 1			; offsets from vdpSprData: 0 or sprTable2
 sprWrite	ds.w 1			; the table this game frame's OAM DMA goes to
 sprLatest	ds.w 1			; the table with the newest sprites
 sprDone		ds.w 1			; the previous game frame's
-		if MMC3_IRQ=0
+		if (MMC3_IRQ=0)&&(MMC5=0)
 sprMode		ds.w 1			; the sprite size and table the list at sprWrite was made
 					; for (APU_OAMDMA: ppuSprWide, else $40 for table 1; sprRemode)
 sprOam		ds.w 1			; and its OAM in NES RAM (offset from a2)
@@ -251,6 +254,8 @@ nmiCredit	ds.w 1			; recompiled code: VBlanks not yet answered by an NMI (rcNmi)
 nmiWaitDue	ds.w 1			; and 1: one is due where the game waits for it (rcNmiWait)
 		if CODE_6000
 m40IrqOnW	ds.w 1			; m40IrqOn again, for the checks in loops that wait (tst.l nmiWaitDue)
+		elseif MMC5&&RECOMP
+mmc5IrqArmW	ds.w 1			; mmc5IrqArm again, for the same
 		endif
 nmiHold		ds.w 1			; 1: the game took its last NMI waiting for it
 chrSlotPtr	ds.l 8			; MMC3: the CHR-ROM data each 1 KB of the pattern tables shows,
@@ -258,7 +263,7 @@ chrStale	ds.w 1			; and those a3's copy is out of date for (bits 0-7, chrSync)
 prgFrameC	ds.l 1			; MMC3, 8 KB banks (PRG_8K): the frame of R6's bank, at PRG_R6 (PRG_FRAMES)
 rcCurTableC	ds.l 1			; and recompiled: the code of R6's bank there (rcCurTable: R7's)
 rcFrameC	ds.l 1			; and prgFrameC+$8000, to read R6's bank through (emu/recomp.asm)
-		if PRG_8K
+		if PRG_8K&&((MMC5=0)||(RECOMP=0))	; (MMC5 recompiled: with its variables, for room)
 rcCurCallA	ds.l 1			; and the routines of R7's bank, R6's, that other code calls (rcPrgSlot)
 rcCurCallC	ds.l 1
 		endif
@@ -349,6 +354,70 @@ m40Split	ds.w 1			; 1: its handler is yet to write $2000 or $2005 (m40SplitLine)
 m40InIrq	ds.w 1			; 1: in its handler (mos_RTI, rcRti: its RTI isn't the NMI handler's)
 m40Taking	ds.w 1			; 1: rcNmiDue takes it (not an NMI)
 		finish
+		endif
+
+; MMC5 (Castlevania III): its registers as the game set them, its 1 KB
+; of extra RAM (ExRAM), and the pages of the nametables, in RAM the
+; MMC3's CHR cache leaves (RAM_Fami_ChrCache ends at $FFFF6800)
+		if MMC5
+RAM_Fami_Mmc5	equ $FFFF6800
+RAM_Fami_ExRam	equ RAM_Fami_Mmc5+$400		; 1 KB ($5C00-$5FFF)
+		if RAM_Fami_ChrCache+32*512>RAM_Fami_Mmc5
+		error "RAM_Fami_Mmc5 is in RAM_Fami_ChrCache"
+		endif
+		struct RAM_Fami_Mmc5-RAM_Fami_Emu
+mmc5PrgMode	ds.w 1			; $5100: PRG mode (2: 16 KB at $8000, 8 KB at $C000)
+mmc5ChrMode	ds.w 1			; $5101: CHR mode (3: 1 KB banks)
+mmc5ExMode	ds.w 1			; $5104: what ExRAM is for (0: a nametable)
+mmc5NtMap	ds.w 1			; $5105: the nametables' pages, 2 bits each
+mmc5FillTile	ds.w 1			; $5106, $5107: fill mode's tile and attribute
+mmc5FillAttr	ds.w 1
+mmc5IrqLine	ds.w 1			; $5203: the IRQ's line
+mmc5IrqOn	ds.w 1			; $5204 bit 7: it's on
+mmc5IrqPend	ds.w 1			; and bit 7 of a $5204 read: it came
+mmc5Mul		ds.b 2			; $5205, $5206: the multiplier's operands
+mmc5ChrRegs	ds.b 12			; $5120-$512B: sprites' 1 KB banks, then the BG's
+chrDest		ds.w 1			; chrUpdate: 0 both tile sets, 1 the sprites', -1 the BG's
+chrBgSlotPtr	ds.l 4			; the CHR-ROM data each 1 KB of the BG set shows (chrDest -1)
+sprMode		ds.w 1			; as without MMC3_IRQ (no room among those)
+sprOam		ds.w 1
+		if RECOMP=0
+mmc5IrqArm	ds.w 1			; 1: its IRQ is to come this frame, at mmc5IrqLine (mmc5IrqCheck)
+		else
+mmc5Taking	ds.w 1			; (recompiled: mmc5IrqArm is after FamiMdVint) 1: rcNmiDue takes the IRQ
+		endif
+mmc5InIrq	ds.w 1			; 1: in its handler (mos_RTI: its RTI isn't the NMI handler's)
+mmc5Split	ds.w 1			; 1: its handler is yet to write $2000 or $2005 (mmc5SplitLine)
+mmc5ArmClock	ds.w 1			; ppuClock as the game turned it on, its lines counted from there
+mmc5ShownChr	ds.b 12			; the banks the sprites' and BG's tile sets show (mmc5Commit)
+mmc5ShownTop	ds.b 4			; and the BG set at tile $340
+mmc5TopChr	ds.b 4			; the BG's banks above the IRQ's line this frame (mmc5Commit)
+mmc5TopMap	ds.w 1			; and $5105
+mmc5IrqTook	ds.w 1			; and its line (0: it didn't come)
+mmc5ShowTop	ds.w 1			; the screen: the pages above the IRQ's line,
+mmc5ShowBot	ds.w 1			; and from it on (mmc5Cell)
+chrTopSlotPtr	ds.l 4			; the CHR-ROM data each 1 KB of the BG set at tile $340 shows (chrDest -2)
+mmc5LvY		ds.w 1			; the Y its handler's $2006 points the PPU at (0-479; -1: none)
+mmc5TopR0	ds.w 1			; the rows above the IRQ's line shown (plane A, rows 32 on):
+mmc5TopR1	ds.w 1			; first and last (last < first: none),
+mmc5TopNt	ds.w 1			; of nametables 0 and 1 (0) or 2 and 3 (2)
+mmc5TopNtNew	ds.w 1			; (and this frame's: mmc5Commit)
+mmc5VsTop	ds.l 1			; the planes' vertical scroll above the IRQ's line (MD_Vint),
+mmc5VsLv	ds.l 1			; and from it on (MD_Hint),
+mmc5HintLine	ds.w 1			; from MD line ($8A: the line before; 0: no line interrupt)
+mmc5VsOn	ds.w 1			; 1: the IRQ came (mmc5VsTop at VBlank)
+mmc5HintOn	ds.w 1			; 1: MD_Hint is to write mmc5VsLv
+mmc5IrqBg	ds.b 4			; the BG's banks as its IRQ handler wrote them this frame,
+mmc5IrqBgMask	ds.w 1			; and which it wrote (bits 0-3: mmc5WrChr, mmc5Commit)
+		if RECOMP
+rcCurCallA	ds.l 1			; recompiled: as in the emulator's variables for MMC3 (rcPrgSlot)
+rcCurCallC	ds.l 1
+		endif
+mmc5VarsEnd	equ *
+		finish
+		if mmc5VarsEnd>RAM_Fami_Mmc5-RAM_Fami_Emu+$400
+		error "MMC5's variables run into its ExRAM"
+		endif
 		endif
 sprTable2	equ vdpSprData2-vdpSprData
 
@@ -688,6 +757,13 @@ MD_Vint:
 		move.w	#$8F02,4(a6)
 		move.l	#$40000010,4(a6)
 		move.l	(a0),(a6)
+		if MMC5
+		tst.w	mmc5VsOn(a4)			; (MMC5: above its IRQ's line, the
+		beq.s	.vs_mmc5			; rows of plane A from 32: mmc5Commit)
+		move.l	#$40000010,4(a6)
+		move.l	mmc5VsTop(a4),(a6)
+.vs_mmc5:
+		endif
 		lea	vdpSprData(a4),a0		; its sprite table
 		adda.w	d2,a0
 		if FPS
@@ -778,6 +854,23 @@ MD_Vint:
 		move.w	#$8ADF,4(a6)
 .part_done:
 		endif
+		if MMC5
+		move.w	mmc5HintLine(a4),d0		; MMC5: the line interrupt before
+		move.w	d0,mmc5HintOn(a4)		; its IRQ's line sets the planes'
+		beq.s	.hint_off			; vertical scroll for the rows from
+		ori.w	#$8A00,d0			; there (MD_Hint)
+		move.w	d0,4(a6)
+		bset	#4,vdpReg00+1(a4)		; line interrupts on
+		bne.s	.hint_done
+		move.w	vdpReg00(a4),4(a6)
+		bra.s	.hint_done
+.hint_off:
+		bclr	#4,vdpReg00+1(a4)		; and off
+		beq.s	.hint_done
+		move.w	vdpReg00(a4),4(a6)
+		move.w	#$8ADF,4(a6)
+.hint_done:
+		endif
 		endif
 		bsr.w	apuUpdate			; needs the Z80 bus
 		move.w	#0,(z80_bus).l			; Release Z80
@@ -852,6 +945,15 @@ MD_Hint:
 		move.w	#$8AFF,($C00004).l
 .done:
 		endif
+		if MMC5
+		tst.w	(RAM_Fami_Emu+mmc5HintOn).l
+		beq.s	.done_mmc5
+		clr.w	(RAM_Fami_Emu+mmc5HintOn).l
+		move.l	#$40000010,($C00004).l
+		move.l	(RAM_Fami_Emu+mmc5VsLv).l,($C00000).l
+		move.w	#$8AFF,($C00004).l
+.done_mmc5:
+		endif
 		rte
 
 ; ====================================================================
@@ -898,6 +1000,10 @@ Fami_LoadRom:
 		endif
 		cmpi.b	#71,d1
 		beq.s	.mapper_ok
+		if MMC5
+		cmpi.b	#5,d1
+		beq.s	.mapper_ok
+		endif
 		lea	(errStrMapper).l,a0
 		jmp	(MD_ShowError).l
 .mapper_ok:
@@ -968,6 +1074,23 @@ Fami_LoadRom:
 		move.w	#$FFFF,splitBlank(a3)
 		move.l	#$FFFFFFFF,splitBank(a3)
 		move.l	#$FFFFFFFF,splitBank+4(a3)
+		endif
+		if MMC5
+		lea	(RAM_Fami_Mmc5).l,a5	; MMC5's registers, ExRAM and the
+		move.w	#$1000/4-1,d7		; nametable pages: 0
+.mmc5_clr:
+		clr.l	(a5)+
+		dbf	d7,.mmc5_clr
+		move.w	#3,mmc5PrgMode(a3)	; (at power on)
+		move.w	#3,mmc5ChrMode(a3)
+		move.l	#$00010203,mmc5ShownChr(a3)	; the tile sets as Nemul_LoadChr
+		move.l	#$04050607,mmc5ShownChr+4(a3)	; makes them: the first 8 KB, the
+		move.l	#$00010203,mmc5ShownChr+8(a3)	; BG's its first 4 KB; the set at
+		move.l	#$FFFFFFFF,mmc5ShownTop(a3)	; tile $340, nothing yet
+		move.w	#$FFFF,mmc5ShowTop(a3)		; (the planes drawn at the first
+		move.w	#$FFFF,mmc5ShowBot(a3)		; NMI: mmc5Commit)
+		move.w	#-1,mmc5LvY(a3)
+		move.w	#-1,mmc5TopR1(a3)
 		endif
 		move.w	#1,cpuWram(a3)
 		lea	(RAM_Fami_WRAM).l,a5	; and PRG RAM, cleared
@@ -1044,6 +1167,15 @@ Fami_LoadRom:
 		move.l	d7,(a5)+
 		addi.l	#$400,d7
 		dbf	d1,.chr_slots
+		if MMC5
+		lea	chrBgSlotPtr(a3),a5	; (MMC5: and the BG set: the first
+		move.l	a4,d7			; 4 KB, as Nemul_LoadChr makes it)
+		moveq	#4-1,d1
+.bg_slots:
+		move.l	d7,(a5)+
+		addi.l	#$400,d7
+		dbf	d1,.bg_slots
+		endif
 		endif
 		lea	(RAM_Fami_PPU).l,a5
 		move.l	#$7FF,d7
@@ -1414,6 +1546,10 @@ emuLoop:
 		tst.w	m40IrqOn(a4)		; mapper 40's IRQ counter runs
 		bne.w	m40IrqCheck
 		endif
+		if MMC5
+		tst.w	mmc5IrqArm(a4)		; MMC5's IRQ is yet to come
+		bne.w	mmc5IrqCheck
+		endif
 emuVint:
 		clr.w	d4
 		move.b	(a0)+,d4
@@ -1436,6 +1572,20 @@ doVint:
 		move.l	#emuLoop,(RAM_EmuLoop+2).l
 .no_m40:
 		endif
+		if MMC5
+		tst.w	mmc5IrqOn(a4)			; (MMC5's IRQ: each frame while it's
+		beq.s	.no_mmc5			; on, at its line, mmc5IrqCheck,
+		move.w	#1,mmc5IrqArm(a4)		; from line 0: VBlank's 21 on)
+		move.w	vNmi(a4),d5
+		addi.w	#21,d5
+		cmp.w	mdLines(a4),d5
+		bcs.s	.arm_clock
+		sub.w	mdLines(a4),d5
+.arm_clock:
+		move.w	d5,mmc5ArmClock(a4)
+		move.l	#emuLoop,(RAM_EmuLoop+2).l
+.no_mmc5:
+		endif
 		clr.b	(RAM_NmiVbls).w			; (MD_Vint: $2001)
 		if NMI_TAIL
 		tst.w	cpuFamiVint(a4)			; where the handler's RTI comes back
@@ -1455,6 +1605,9 @@ doVint:
 		endif
 		addq.w	#1,cpuFamiVint(a4)		; (how many NMI handlers deep)
 		bsr.w	ppuFrameStart
+		if MMC5
+		jsr	(mmc5Commit).l			; (the frame that ended, on screen)
+		endif
 
 		bsr	famiGetP		; Save PC and P (B clear)
 		move.b	d5,d7
@@ -1556,8 +1709,74 @@ m40IrqCheck:
 		bra.w	emuVint
 		endif
 
+		if MMC5
+; ------------------------------------------------
+; MMC5's scanline IRQ (from emuLoop, while it's to come this frame):
+; taken at its line ($5203) of the frame's line count (ppuLine), if
+; the I flag lets it in. $5204's bit 7 says it came. Its handler's
+; $2000 and $2005 writes are a split from that line, as after sprite
+; 0's hit (mmc5SplitLine); its RTI is its own (mmc5InIrq).
+mmc5IrqCheck:
+		tst.w	mmc5IrqOn(a4)
+		beq.w	.off
+		tst.w	mmc5IrqLine(a4)		; (line 0: never, as on a NES: Castlevania
+		beq.w	.off			; III's opening sets it to end its chain)
+		tst.w	cpuModeIntDis(a4)
+		bne.w	emuVint
+		move.w	sr,-(sp)		; its lines from where the game turned
+		move.w	#$2700,sr		; it on (mmc5ArmClock): there its VBlank
+		bsr.w	ppuClock		; work is done, here however long that
+		move.w	(sp)+,sr		; took (Castlevania III's, in its NMI
+		sub.w	mmc5ArmClock(a4),d5	; handler, sets the banks above the
+		bpl.s	.since			; IRQ's line after its CLI)
+		add.w	mdLines(a4),d5
+.since:
+		cmp.w	mmc5IrqLine(a4),d5
+		bcs.w	emuVint
+		clr.w	mmc5IrqArm(a4)
+		jsr	(mmc5IrqSnap).l		; (the frame above its line: mmc5Commit)
+		move.w	#$80,mmc5IrqPend(a4)
+		move.w	#1,mmc5InIrq(a4)
+		move.w	#2,ppuSp0State(a4)
+		move.w	hsCurN(a4),hsHitN(a4)
+		move.w	#1,mmc5Split(a4)
+		bsr	famiGetP		; push the PC and P (B clear), as doVint
+		move.b	d5,d7
+		andi.b	#$EF,d7
+		swap	d3
+		move.l	a0,d4
+		sub.l	a1,d4
+		move.b	d4,d5
+		lsr.w	#8,d4
+		or.b	#$80,d4
+		move.b	d4,(a2,d3.w)
+		subq.b	#1,d3
+		move.b	d5,(a2,d3.w)
+		subq.b	#1,d3
+		move.b	d7,(a2,d3.w)
+		subq.b	#1,d3
+		swap	d3
+		moveq	#0,d7
+		move.w	#1,cpuModeIntDis(a4)
+		movea.l	a1,a0			; and to the IRQ vector's address
+		move.w	#cpuIRQ,d6
+		adda.w	d6,a0
+		move.b	1(a0),d6
+		lsl.w	#8,d6
+		move.b	(a0),d6
+		and.w	#$7FFF,d6
+		bsr.w	prgPc
+		bra.w	emuVint
+.off:
+		clr.w	mmc5IrqArm(a4)
+		bra.w	emuVint
+		endif
+
 		include	"emu/memory.asm"	; CPU memory map
 		include	"emu/ppu.asm"		; PPU
+		if MMC5
+		include	"emu/mmc5.asm"		; MMC5's screen
+		endif
 		include	"emu/vlines.asm"	; lines a frame, and the V counter's
 		include	"emu/apu.asm"		; APU (sound)
 		if RECOMP
@@ -1612,7 +1831,10 @@ ROM_FILE:	binclude "out/nes_rom.bin"	; copied here by build.sh
 PRG_FRAMES:
 prgImage	set 0
 		rept NES_PRG16*2
-		if PRG_R6=$C000
+		if MMC5			; (MMC5, PRG mode 2: the 16 KB bank at
+		binclude "out/nes_rom.bin",$10+(prgImage&$FE)*$2000,$4000	; $8000 that has this
+		binclude "out/nes_rom.bin",$10+prgImage*$2000,$2000		; 8 KB, and this one at
+		elseif PRG_R6=$C000	; $C000: mmc5Write)
 		binclude "out/nes_rom.bin",$10+(NES_PRG16*2-2)*$2000,$2000
 		binclude "out/nes_rom.bin",$10+prgImage*$2000,$2000
 		binclude "out/nes_rom.bin",$10+prgImage*$2000,$2000

@@ -55,7 +55,13 @@ rcStart:
 		bra.w	rcPrgSlot
 .go:
 		elseif CODE_6000
-		movea.l	a1,a0			; (mapper 40: one table for $6000-$FFFF)
+		move.l	a1,d4			; (mapper 40: one table for $6000-$FFFF,
+		subi.l	#PRG_IMAGES,d4		; and the bank at $C000's own)
+		lsr.l	#8,d4			; image / $8000 * 4
+		lsr.l	#5,d4
+		lea	(rcBankTables).l,a5
+		move.l	(a5,d4.w),rcCurTable(a4)
+		movea.l	a1,a0
 		adda.l	#$8000,a0
 		elseif PRG_BANKED
 		move.l	a1,d4			; the code of the bank at $8000
@@ -88,8 +94,16 @@ rcDispatch:
 		move.w	d4,d5
 		bpl.s	.ram			; below $8000
 		lsl.w	#2,d5			; the offset in 8 KB, x 4 (and bit 15
-		if PRG_R6=$C000			; for $A000 and $E000); out went bit
-		bcs.s	.c_e			; 14 (C) and bit 13 is bit 15 (N)
+		if MMC5				; for $A000 and $E000); out went bit
+		bcc.s	.a			; 14 (C) and bit 13 is bit 15 (N)
+		bmi.s	.e			; (MMC5: $8000-$BFFF, the 16 KB's code,
+		movea.l	rcCurTableC(a4),a5	; by the offset in it x 4; $C000-$DFFF,
+		bra.s	.look			; $5116's bank's; $E000-$FFFF, the
+.e:						; fixed code's)
+		lea	(rcTable-$8000).l,a5
+		bra.s	.look
+		elseif PRG_R6=$C000
+		bcs.s	.c_e
 		bmi.s	.a
 		else
 		bcs.s	.fixed			; ($C000-$FFFF)
@@ -97,6 +111,7 @@ rcDispatch:
 		movea.l	rcCurTableC(a4),a5	; $8000-$9FFF: R6's bank's code
 		bra.s	.look
 		endif
+		if MMC5=0
 .fixed:
 		lea	(rcTable).l,a5		; $8000-$9FFF, $E000-$FFFF: the fixed code
 		bra.s	.look			; (mode 0: $C000-$FFFF)
@@ -105,6 +120,7 @@ rcDispatch:
 		bmi.s	.fixed
 		movea.l	rcCurTableC(a4),a5	; $C000-$DFFF: R6's bank's code
 		bra.s	.look
+		endif
 		endif
 .a:
 		movea.l	rcCurTable(a4),a5	; $A000-$BFFF: R7's (less $8000)
@@ -136,13 +152,24 @@ rcDispatch:
 		bra.s	rcInterp
 		elseif CODE_6000
 		moveq	#0,d5			; mapper 40: code at $6000-$FFFF, in
-		move.w	d4,d5			; one table (the bank at $C000's is
-		cmpi.w	#$6000,d5		; interpreted)
-		bcs.s	.ram
+		move.w	d4,d5			; one table, and the bank at $C000's
+		cmpi.w	#$6000,d5		; own at $C000-$DFFF in its table
+		bcs.s	.ram			; (rcCurTable)
 		subi.w	#$6000,d5
 		lsl.l	#2,d5
 		lea	(rcTable).l,a5
 		move.l	(a5,d5.l),d5
+		beq.s	.bank
+		movea.l	d5,a5
+		jmp	(a5)
+.bank:
+		move.w	d4,d5
+		subi.w	#$C000,d5
+		cmpi.w	#$2000,d5
+		bcc.s	.interpret
+		lsl.w	#2,d5
+		movea.l	rcCurTable(a4),a5
+		move.l	(a5,d5.w),d5
 		beq.s	.interpret
 		movea.l	d5,a5
 		jmp	(a5)
@@ -220,12 +247,30 @@ rcInterpStep:					; and returns: emuNext)
 		cmpi.l	#$400000,d4		; in PRG (not RAM), a0's low 15 bits
 		bcc.s	.in_ram			; (its frame is 32 KB aligned)
 		ori.w	#$8000,d4
+		if MMC5
+		tst.l	FamiMdVint(a4)		; (and MMC5's IRQ: mmc5IrqArm)
+		else
 		tst.w	FamiMdVint(a4)
+		endif
 		bne.s	.vblank
 		moveq	#0,d5			; translated? (as rcDispatch)
 		move.w	d4,d5
 		lsl.w	#2,d5
-		if PRG_R6=$C000
+		if MMC5
+		bcc.s	.a			; (MMC5: the 16 KB's table, not less
+		bmi.s	.e			; $8000)
+		movea.l	rcCurTableC(a4),a5
+		bra.s	.look
+.e:
+		lea	(rcTable-$8000).l,a5	; (its rcSafe at rcTable-4)
+		move.l	(a5,d5.l),d6
+		beq.s	.step
+		movea.l	$7FFC(a5),a5
+		bra.s	.safe
+.a:
+		movea.l	rcCurTable(a4),a5
+.look:
+		elseif PRG_R6=$C000
 		bcs.s	.c_e
 		bmi.s	.a
 		else
@@ -234,6 +279,7 @@ rcInterpStep:					; and returns: emuNext)
 		movea.l	rcCurTableC(a4),a5
 		bra.s	.look
 		endif
+		if MMC5=0
 .fixed:
 		lea	(rcTable).l,a5
 		bra.s	.look
@@ -250,30 +296,54 @@ rcInterpStep:					; and returns: emuNext)
 		movea.l	$7FFC(a5),a5
 		bra.s	.safe
 .look:
+		endif
 		else
 		if CODE_6000
 		jsr	(pcOf).l		; 6502 address of the next instruction
 		cmpi.w	#$6000,d4		; (mapper 40: PRG-ROM at $6000 too)
-		bcs.s	.in_ram
+		bcs.w	.in_ram
+		tst.w	FamiMdVint(a4)
+		bne.w	.vblank
 		else
 		move.l	a0,d4			; 6502 address of the next instruction
 		sub.l	a1,d4
 		cmpi.l	#$8000,d4
 		bcc.s	.in_ram
 		ori.w	#$8000,d4
-		endif
 		tst.w	FamiMdVint(a4)
 		bne.s	.vblank
+		endif
 		move.l	d4,d5			; translated?
 		if MMC1_32K
 		movea.l	rcCurTable(a4),a5	; (MMC1, 32 KB: all of it the bank's)
 		andi.l	#$7FFF,d5
 		lsl.l	#2,d5
 		elseif CODE_6000
-		andi.l	#$FFFF,d5		; ($6000-$FFFF: one table)
-		subi.l	#$6000,d5
+		andi.l	#$FFFF,d5		; ($6000-$FFFF: one table, and the
+		subi.l	#$6000,d5		; bank at $C000's for its own code)
 		lsl.l	#2,d5
 		lea	(rcTable).l,a5
+		move.l	(a5,d5.l),d6
+		bne.s	.m40_found
+		subi.l	#($C000-$6000)*4,d5
+		cmpi.l	#$2000*4,d5
+		bcc.s	.step
+		movea.l	rcCurTable(a4),a5
+		move.l	(a5,d5.l),d6
+		beq.s	.step
+		movea.l	-4(a5),a5
+		move.w	d4,d5
+		subi.w	#$C000,d5
+		bra.s	.m40_safe
+.m40_found:
+		movea.l	-4(a5),a5
+		move.w	d4,d5
+		subi.w	#$6000,d5
+.m40_safe:
+		lsr.w	#3,d5
+		btst	d4,(a5,d5.w)
+		bne.s	.translated
+		bra.s	.step
 		elseif PRG_BANKED
 		lea	(rcTable).l,a5		; $C000-$FFFF: the fixed bank's code
 		btst	#14,d5
@@ -315,7 +385,11 @@ rcInterpStep:					; and returns: emuNext)
 .in_ram:
 		move.l	a0,d4
 		sub.l	a2,d4
+		if MMC5
+		tst.l	FamiMdVint(a4)		; (and MMC5's IRQ)
+		else
 		tst.w	FamiMdVint(a4)
+		endif
 		beq.s	.step
 .vblank:					; rcNmi may enter translated code
 		move.w	rcNmiInterp(a4),-(sp)	; (and its RTI go on interpreting
@@ -330,7 +404,12 @@ rcInterpStep:					; and returns: emuNext)
 		jsr	rcNmi
 		movea.l	(sp)+,a0		; no NMI taken: carry on
 		move.w	(sp)+,rcNmiInterp(a4)
+		if MMC5
+		bra.s	.step			; (MMC5: its IRQ, to come, still there:
+						; the instruction first)
+		else
 		bra.w	rcInterp
+		endif
 
 .translated:
 		if PRG_BANKED
@@ -375,6 +454,26 @@ rcDispatchCC:
 		lsl.w	#2,d5
 		bcs.s	rcDispatchC
 		bmi.w	rcDispatch		; $A000-$BFFF
+		elseif MMC5
+; MMC5: the fixed code's RTSs (rcDispatchCF) keep none to $8000-$DFFF,
+; the 16 KB at $8000's (rcDispatchCA) none to $C000-$DFFF, the bank at
+; $C000's (rcDispatchCC) none to $8000-$BFFF.
+rcDispatchCF:
+		move.w	d4,d5			; (as rcDispatch: C bit 14, N bit 13)
+		lsl.w	#2,d5
+		bcc.w	rcDispatch		; $8000-$BFFF
+		bpl.w	rcDispatch		; $C000-$DFFF
+		bra.s	rcDispatchC
+rcDispatchCA:
+		move.w	d4,d5
+		lsl.w	#2,d5
+		bcc.s	rcDispatchC
+		bpl.w	rcDispatch		; $C000-$DFFF
+		bra.s	rcDispatchC
+rcDispatchCC:
+		move.w	d4,d5
+		lsl.w	#2,d5
+		bcc.w	rcDispatch		; $8000-$BFFF
 		elseif PRG_8K
 ; MMC3 PRG mode 1: the fixed code's RTSs (rcDispatchCF) keep none
 ; to $A000-$DFFF, an $A000 bank's (rcDispatchCA) none to $C000-
@@ -418,7 +517,15 @@ rcDispatchC:
 		move.w	d4,d5
 		if PRG_8K
 		lsl.w	#2,d5			; (as rcDispatch)
-		if PRG_R6=$C000
+		if MMC5
+		bcc.s	.a
+		bmi.s	.e
+		movea.l	rcCurTableC(a4),a5
+		bra.s	.look
+.e:
+		lea	(rcTable-$8000).l,a5
+		bra.s	.look
+		elseif PRG_R6=$C000
 		bcs.s	.c_e
 		bmi.s	.a
 		else
@@ -427,6 +534,7 @@ rcDispatchC:
 		movea.l	rcCurTableC(a4),a5
 		bra.s	.look
 		endif
+		if MMC5=0
 .fixed:
 		lea	(rcTable).l,a5
 		bra.s	.look
@@ -435,6 +543,7 @@ rcDispatchC:
 		bmi.s	.fixed
 		movea.l	rcCurTableC(a4),a5
 		bra.s	.look
+		endif
 		endif
 .a:
 		movea.l	rcCurTable(a4),a5
@@ -490,8 +599,11 @@ rcDispatchC:
 ; one waiting again.
 ;
 ; rcNmiIdle is the check in a JMP-to-itself loop, where a game that
-; runs in its NMI handler waits: each NMI taken there is a frame
-; (FPS counter, emu/fps.asm).
+; runs in its NMI handler waits: each NMI taken there is a frame (FPS
+; counter, emu/fps.asm). rcNmiCount counts them the same way in an
+; MMC5 game's short loop that only stirs zero page (Castlevania III's
+; random number), and takes them as rcNmi does, as the interpreter
+; takes them there.
 ;
 ; In a routine's copy, called with the 68000's jsr, the checks are
 ; rcNmiIn, rcNmiWaitIn and rcNmiIdleIn (Gen.nmi_check): an NMI taken
@@ -516,6 +628,16 @@ rcNmiIdle:
 rcNmiWait:
 		moveq	#1,d5			; (nmiHold, if it's taken)
 		bra.s	rcNmiTop
+		if MMC5
+rcNmiCount:
+		if FPS
+		tst.w	cpuFamiVint(a4)
+		bne.s	rcNmi
+		tst.w	ppuNmiFlag(a4)
+		beq.s	rcNmi
+		addq.w	#1,fpsIdle(a4)
+		endif
+		endif
 rcNmi:
 		moveq	#0,d5
 rcNmiTop:
@@ -534,6 +656,16 @@ rcNmiWaitIn:
 		moveq	#1,d5
 		moveq	#1,d7			; (taken: back to the copy)
 		bra.s	rcNmiDue
+		if MMC5
+rcNmiCountIn:
+		if FPS
+		tst.w	cpuFamiVint(a4)
+		bne.s	rcNmiIn
+		tst.w	ppuNmiFlag(a4)
+		beq.s	rcNmiIn
+		addq.w	#1,fpsIdle(a4)
+		endif
+		endif
 rcNmiIn:
 		moveq	#0,d5
 		moveq	#1,d7
@@ -547,6 +679,16 @@ rcNmiDue:
 		move.w	#1,m40Taking(a4)
 		bra.w	.take
 .no_m40:
+		elseif MMC5
+		tst.w	mmc5IrqArm(a4)		; MMC5's IRQ, yet to come this frame
+		beq.s	.no_mmc5		; (the checks look at it too: tst.l),
+		bsr.w	rcMmc5Due		; taken as an NMI is, to the IRQ handler
+		beq.s	.no_mmc5		; (.go)
+		move.w	#1,mmc5Taking(a4)
+		bra.w	.take
+.no_mmc5:
+		endif
+		if CODE_6000||MMC5
 		tst.w	d5			; then the NMI, if that's due
 		bne.s	.wait
 		tst.w	FamiMdVint(a4)
@@ -644,6 +786,39 @@ rcNmiDue:
 		move.w	#1,cpuModeIntDis(a4)
 		jmp	(rcVecIrqGo).l		; (its code, recomp6502.py)
 .nmi_go:
+		elseif MMC5
+		tst.w	mmc5Taking(a4)
+		beq.s	.nmi_go
+		clr.w	mmc5Taking(a4)
+		swap	d3			; MMC5's IRQ: push the PC
+		move.w	d4,d6
+		lsr.w	#8,d6
+		move.b	d6,(a2,d3.w)
+		subq.b	#1,d3
+		move.b	d4,(a2,d3.w)
+		subq.b	#1,d3
+		swap	d3
+		jsr	famiGetP		; and P, B clear
+		andi.b	#$EF,d5
+		swap	d3
+		move.b	d5,(a2,d3.w)
+		subq.b	#1,d3
+		swap	d3
+		move.w	#1,cpuModeIntDis(a4)
+		jmp	(rcVecIrqGo).l		; (its code, recomp6502.py)
+.nmi_go:
+		tst.w	mmc5IrqOn(a4)		; the NMI: MMC5's IRQ is to come each
+		beq.s	.no_arm			; frame while it's on, at its line, from
+		move.w	#1,mmc5IrqArm(a4)	; line 0 (as doVint has it)
+		move.w	#1,mmc5IrqArmW(a4)
+		move.w	vNmi(a4),d5
+		addi.w	#21,d5
+		cmp.w	mdLines(a4),d5
+		bcs.s	.arm_clock
+		sub.w	mdLines(a4),d5
+.arm_clock:
+		move.w	d5,mmc5ArmClock(a4)
+.no_arm:
 		endif
 		if NMI_TAIL
 		tst.w	cpuFamiVint(a4)			; where the handler's RTI comes back
@@ -660,6 +835,9 @@ rcNmiDue:
 		endif
 		addq.w	#1,cpuFamiVint(a4)		; (how many NMI handlers deep)
 		jsr	ppuFrameStart
+		if MMC5
+		jsr	(mmc5Commit).l			; (the frame that ended, on screen)
+		endif
 		swap	d3			; push PC
 		move.w	d4,d6
 		lsr.w	#8,d6
@@ -714,6 +892,13 @@ rcTailStart:
 ; ----------------------------------------------------------------
 
 rcRti:
+		if MMC5
+		tst.w	mmc5InIrq(a4)		; MMC5's IRQ handler's RTI (as mos_RTI
+		beq.s	.not_mmc5		; has it: not the NMI handler's)
+		clr.w	mmc5InIrq(a4)
+		bra.w	.back
+.not_mmc5:
+		endif
 		if CODE_6000
 		tst.w	m40InIrq(a4)		; mapper 40's IRQ handler's RTI (in the
 		beq.s	.not_m40		; NMI handler: not that one's)
@@ -859,6 +1044,95 @@ rcIrq:
 		move.w	#1,cpuModeIntDis(a4)
 		jsr	splitBegin
 		jmp	(rcVecIrqGo).l		; (its code, recomp6502.py)
+		endif
+
+		if MMC5
+; ----------------------------------------------------------------
+; A nametable byte stored to $2007 (recomp6502.py, Gen.ppu_store):
+; d4 its address ($2000-$3EFF), d7 the byte. Written (mmc5NtWrite) if
+; the page its nametable has now holds another; else only the copy
+; at a3, for reads, as mmc5NtWrite has it. Other translated code goes
+; by that copy (unchanged: nothing to write), but here it needn't be
+; what the page holds: a page shows in more than one nametable, and
+; the game changes which ($5105). Uses d4-d7 and a5.
+; ----------------------------------------------------------------
+
+rcMmc5Nt:
+		andi.w	#$2FFF,d4
+		move.b	d7,(a3,d4.w)
+		move.w	d4,d6
+		rol.w	#6,d6
+		andi.w	#3,d6			; its nametable
+		add.w	d6,d6
+		move.w	mmc5NtMap(a4),d5
+		lsr.w	d6,d5
+		andi.w	#3,d5			; its page
+		move.w	d4,d6
+		andi.w	#$3FF,d6		; where in it
+		lea	(RAM_Fami_Ciram).l,a5
+		subq.w	#1,d5
+		bcs.s	.page			; (0)
+		lea	$400(a5),a5
+		beq.s	.page			; (1)
+		lea	(RAM_Fami_ExRam).l,a5
+		subq.w	#1,d5
+		bne.s	.same			; (3: fill mode, nothing to write)
+.page:
+		cmp.b	(a5,d6.w),d7
+		bne.w	mmc5NtWrite
+.same:
+		rts
+
+; ----------------------------------------------------------------
+; MMC5's scanline IRQ, from rcNmiDue while it's to come this frame
+; (mmc5IrqArm): due (d6 and Z clear), as mmc5IrqCheck has it for the
+; interpreter (md.asm), at its line ($5203) of lines counted from where
+; the game turned it on (mmc5ArmClock), if the I flag lets it in; and
+; then taken as there. Off, or at line 0 (never on a NES): not to come
+; this frame. rcNmiDue takes it as it takes an NMI (in a routine's copy
+; too: its RTI comes back there, rcRti), to the IRQ handler, its RTI
+; going on at d4.
+; ----------------------------------------------------------------
+
+rcMmc5Due:
+		tst.w	mmc5IrqOn(a4)
+		beq.s	.off
+		tst.w	mmc5IrqLine(a4)
+		beq.s	.off
+		tst.w	cpuModeIntDis(a4)
+		bne.s	.no
+		movem.l	d4-d5,-(sp)
+		move.w	sr,-(sp)
+		move.w	#$2700,sr
+		jsr	ppuClock
+		move.w	(sp)+,sr
+		sub.w	mmc5ArmClock(a4),d5
+		bpl.s	.since
+		add.w	mdLines(a4),d5
+.since:
+		cmp.w	mmc5IrqLine(a4),d5
+		bcs.s	.not_yet
+		clr.w	mmc5IrqArm(a4)
+		clr.w	mmc5IrqArmW(a4)
+		jsr	(mmc5IrqSnap).l		; (the frame above its line: mmc5Commit)
+		move.w	#$80,mmc5IrqPend(a4)
+		move.w	#1,mmc5InIrq(a4)
+		move.w	#2,ppuSp0State(a4)
+		move.w	hsCurN(a4),hsHitN(a4)
+		move.w	#1,mmc5Split(a4)
+		movem.l	(sp)+,d4-d5
+		moveq	#1,d6
+		rts
+.not_yet:
+		movem.l	(sp)+,d4-d5
+.no:
+		moveq	#0,d6
+		rts
+.off:
+		clr.w	mmc5IrqArm(a4)
+		clr.w	mmc5IrqArmW(a4)
+		moveq	#0,d6
+		rts
 		endif
 
 		if CODE_6000

@@ -31,6 +31,13 @@ wrPPU_Table:	dc.w wrPPU_Ctrl-wrPPU_Table ; $2000
 ; ----------------------------------------------------------------
 
 wrPPU_Ctrl:
+		if MMC5
+		tst.w	mmc5Split(a4)
+		beq.s	.no_mmc5
+		bsr.w	mmc5SplitLine
+		move.w	#1,mmc5Split(a4)	; (and its $2005 X too)
+.no_mmc5:
+		endif
 		if CODE_6000
 		tst.w	m40Split(a4)
 		beq.s	.no_m40
@@ -148,6 +155,10 @@ wrPPU_Ctrl:
 	; the higher with nametable Y 1), so a new one after it reorders
 	; them. Mega Man 5 writes $2005, then $2000 with nametable 2, and
 	; its logo and stages showed nametable 0's rows.
+		if MMC5
+		tst.w	mmc5InIrq(a4)		; (MMC5's IRQ handler: not this frame's,
+		bne.s	.nt_y_same		; mmc5Addr)
+		endif
 		move.l	vdpScrlY(a4),d4
 		move.w	d4,d6			; plane B's
 		swap	d4			; plane A's
@@ -274,6 +285,19 @@ ppuMaskApply:
 ; -----------------------------------------------------------------
 
 wrPPU_Scroll:
+		if MMC5
+		tst.w	mmc5Split(a4)
+		beq.s	.no_mmc5
+		bsr.w	mmc5SplitLine
+.no_mmc5:
+		tst.w	mmc5InIrq(a4)		; MMC5's IRQ handler: its Y (the second
+		beq.s	.not_irq		; byte) is for the next frame on a NES
+		tst.w	ppuAddrLatch(a4)	; (the frame's comes from its $2006,
+		beq.s	.not_irq		; mmc5Addr)
+		clr.w	ppuAddrLatch(a4)
+		emuNext
+.not_irq:
+		endif
 		if CODE_6000
 		tst.w	m40Split(a4)
 		beq.s	.no_m40
@@ -326,6 +350,32 @@ wrPPU_Scroll:
 		add.w	#$110,d4
 		move.w	d4,vdpScrlY(a4)
 		emuNext
+
+		if MMC5
+; ----------------------------------------------------------------
+; MMC5's IRQ handler (mmc5IrqCheck set mmc5Split): its $2000 write and
+; its first $2005 (the X) are on its line ($5203), however long the
+; code before them takes here: the frame's line count (ppuLine, from
+; vNmi) goes from there, as from sprite 0's hit (rdPPU_Status)
+; ----------------------------------------------------------------
+
+mmc5SplitLine:
+		move.l	d5,-(sp)
+		clr.w	mmc5Split(a4)
+		bsr.w	ppuLine
+		sub.w	mmc5IrqLine(a4),d5	; lines past its line
+		add.w	vNmi(a4),d5
+		bpl.s	.not_before
+		add.w	mdLines(a4),d5
+.not_before:
+		cmp.w	mdLines(a4),d5
+		bcs.s	.in_frame
+		sub.w	mdLines(a4),d5
+.in_frame:
+		move.w	d5,vNmi(a4)
+		move.l	(sp)+,d5
+		rts
+		endif
 
 		if CODE_6000
 ; ----------------------------------------------------------------
@@ -811,6 +861,14 @@ wrPPU_Addr:
 		move.w	ppuAddrLatch(a4),d4
 		move.b	d7,ppuAddrBase(a4,d4.w)
 		eori.w	#1,ppuAddrLatch(a4)
+		if MMC5
+		tst.w	d4			; MMC5's IRQ handler's second byte: the
+		beq.s	.no_mmc5		; rows from its line (mmc5Addr)
+		tst.w	mmc5InIrq(a4)
+		beq.s	.no_mmc5
+		bsr.w	mmc5Addr
+.no_mmc5:
+		endif
 		if MMC3_IRQ
 		tst.w	cpuInIrq(a4)		; in the IRQ handler: where the rows
 		beq.s	.main			; below its line begin (splitDone)
@@ -871,6 +929,12 @@ wrPPU_AddrPair:
 .pair:
 		move.b	d7,ppuAddrBase(a4)	; (the latch ends as it was)
 		move.b	d6,ppuAddrBase+1(a4)
+		if MMC5
+		tst.w	mmc5InIrq(a4)
+		beq.s	.no_mmc5
+		bsr.w	mmc5Addr
+.no_mmc5:
+		endif
 		if MMC3_IRQ
 		tst.w	cpuInIrq(a4)
 		beq.s	.main
@@ -930,6 +994,9 @@ wrPPU_Data:
 		bcs.w	ppuChrRamWrite
 		cmpi.w	#$3F00,d4
 		bcc.s	.palette
+		if MMC5
+		bra.w	mmc5NtWrite		; (MMC5: into its page, emu/mmc5.asm)
+		endif
 		cmp.b	(a3,d4.w),d7		; unchanged: its cells already show it
 		bne.s	wrPPU_DataNt		; (VRAM is kept in step with the copy
 		emuNext		; from the start, see Fami_InitVideo)
@@ -949,7 +1016,8 @@ wrPPU_Data:
 ; byte or palette entry written as it is (recomp6502.py, Gen.ppu_store):
 ; it comes in at wrPPU_DataPal (d4 the entry's address, $3F00-$3F1F, d7
 ; its 6 bits), wrPPU_DataNt or ppuChrRamWrite (d4 the address, d7 the
-; byte)
+; byte). MMC5 takes every nametable byte, written as it is or not (the
+; copy needn't have what its page holds now)
 wrPPU_DataPal:
 		move.b	d7,(a3,d4.w)
 		moveq	#3,d6
@@ -963,6 +1031,9 @@ wrPPU_DataPal:
 		bra.w	ppuSetColor
 
 wrPPU_DataNt:
+		if MMC5
+		bra.w	mmc5NtWrite
+		endif
 		move.b	d7,(a3,d4.w)
 		move.w	ppuNtXor(a4),d5		; and the mirrored nametable's copy
 		eor.w	d4,d5
@@ -1457,7 +1528,9 @@ chrBgSet:
 		eor.b	d4,d5
 		bpl.s	.same
 		eori.b	#$80,ppuChrBank+1(a4)
-		bra.s	chrLoadBg
+		if MMC5=0			; (MMC5: the BG set is its own banks',
+		bra.s	chrLoadBg		; whichever table $2000 picks)
+		endif
 .same:
 		rts
 
@@ -1641,6 +1714,19 @@ chrSync:
 
 chrUpdate:
 		movem.l	d0-d3/d5-d7/a1-a3/a5,-(sp)
+		if MMC5
+		tst.w	chrDest(a4)		; MMC5: the BG's banks are their own
+		bpl.s	.both			; (chrBgSlotPtr; the set at tile $340,
+		move.w	d4,d5			; chrDest -2: chrTopSlotPtr), 1 KB
+		rol.w	#6,d5			; each
+		lsl.w	#2,d5
+		lea	chrBgSlotPtr(a4),a1
+		cmpi.w	#-2,chrDest(a4)
+		bne.s	.slot
+		lea	chrTopSlotPtr(a4),a1
+		bra.s	.slot
+.both:
+		endif
 		move.w	d4,d5			; its 1 KB (d4 / $400), and for 2 KB
 		rol.w	#6,d5			; the next: a2, the data there now,
 		bset	d5,chrStale+1(a4)	; and the new from here on (and the
@@ -1661,6 +1747,19 @@ chrUpdate:
 		move.l	a0,(a1,d5.w)
 		lsr.w	#4,d6			; d6: tiles
 		moveq	#-1,d7			; d7: VRAM for the first in the BG
+		if MMC5
+		tst.w	chrDest(a4)		; (MMC5: the sprites' banks aren't the
+		beq.s	.dest_both		; BG's, and the BG's are its own)
+		bpl.s	.not_bg
+		move.w	d4,d7
+		andi.w	#$FFF,d7
+		add.w	d7,d7
+		cmpi.w	#-2,chrDest(a4)
+		bne.s	.not_bg
+		addi.w	#$340*32,d7		; (the set at tile $340)
+		bra.s	.not_bg
+.dest_both:
+		endif
 		move.w	d4,d2			; set, if it's the BG's table
 		lsr.w	#5,d2			; (their table ($1000) -> bit 7,
 		move.b	ppuChrBank+1(a4),d1	; the BG's: bit 7)
@@ -1686,6 +1785,15 @@ chrUpdate:
 		beq.s	.key_kb
 		addq.w	#2,d1
 .key_kb:
+		if MMC5
+		tst.w	chrDest(a4)		; (the BG's alone: another switch;
+		bpl.s	.key_dest		; the set at $340's, another)
+		addq.w	#4,d1
+		cmpi.w	#-2,chrDest(a4)
+		bne.s	.key_dest
+		addq.w	#4,d1
+.key_dest:
+		endif
 		cmpa.l	(a3),a0
 		bne.s	.miss
 		cmpa.l	4(a3),a2
@@ -1722,10 +1830,17 @@ chrUpdate:
 		move.w	d1,(a3)+		; too many for it)
 		addq.w	#6,a3
 		move.l	a2,d2			; the IDs of the tiles there now
+		if MMC5
+		bne.s	.old_ids		; (MMC5: none yet, all of them new)
+		lea	(chrNoIds).l,a2
+		bra.s	.new_ids
+.old_ids:
+		endif
 		sub.l	emuChrRom(a4),d2	; (a2), and of the new ones (a1)
 		lsr.l	#3,d2
 		lea	(CHR_ID).l,a2
 		adda.l	d2,a2
+.new_ids:
 		move.l	d3,d2
 		lsr.l	#3,d2
 		lea	(CHR_ID).l,a1
@@ -1768,7 +1883,11 @@ chrUpdate:
 		subq.w	#1,d2
 		move.w	d2,10(a1)		; entries,
 		move.l	a0,(a1)			; and the new data last
+		if MMC5
+		bra.w	.done
+		else
 		bra.s	.done
+		endif
 
 	; tiles d1 to d2-1: their MD tiles queued
 .flush:
@@ -1782,11 +1901,16 @@ chrUpdate:
 		move.w	d7,d0
 		bsr.s	.queue
 .sprites:
+		if MMC5
+		tst.w	chrDest(a4)		; (MMC5: not the BG's banks)
+		bmi.s	.flushed
+		endif
 		lea	(CHR_MD+NES_CHR8*$4000).l,a0	; into the sprite set for their
 		move.w	d4,d0				; table: VRAM $2000 + tile * 32
 		add.w	d0,d0
 		addi.w	#$2000,d0
 		bsr.s	.queue
+.flushed:
 		movem.l	(sp)+,d0/a0-a1
 		rts
 

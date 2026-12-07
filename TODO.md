@@ -11,10 +11,15 @@ finished in #1 to #6.
   That is the stage select's "boss chosen" flash (bank 23 at `$81F0`-`$820F`:
   `$0610` toggled with `EOR #$3F`, then `$0604`-`$060F` set to `$0F`), which
   Nestopia never runs at a death; much of that time went to interpreting
-  code the recompiler hadn't found (`rcInterpStep`). It depends on timing: the
-  same input by game frame (`$92`), or a build with a trace added, dies
-  without it. Next: catch the jump into that code (its bank, R6 = `$17`, and
-  where it came from) in the run that shows it.
+  code the recompiler hadn't found (`rcInterpStep`). Not seen since the
+  recompiler finds the routines its tasks and objects start through stored
+  pointers (`jump_tables`): 137 deaths in 17 runs over all 8 stages, the
+  palette buffer and the picture checked each frame against Nestopia's.
+  Still interpreted there, about 0.5% of the time: object routines a bank at
+  `$A000` stores into `$0588`/`$05A0` (Stone Man's bank `$1D` at `$A3BD`,
+  Gyro Man's `$0A` at `$A459`; 36 such stores in all), as only the unit
+  with the copy into the pointer (C28) knows those are pointer arrays.
+  Sharing the arrays a unit finds with every unit would take them in.
 - [ ] **Controller reads after the 8th bit.** `APU_Input_1`/`APU_Input_2` shift
   in zeros, so a 9th read of `$4016`/`$4017` returns 0. A standard NES pad
   returns 1, and some games check for it. Reads while the strobe is held high
@@ -143,19 +148,41 @@ finished in #1 to #6.
   as a program of its own (`prg32`), and every RTS goes through
   `rcDispatch`: a game switches banks in a routine every bank has at the
   same place, and returns into the new bank's code.
-- [ ] **Mapper 5 (MMC5).** Asked for, for Castlevania III: Dracula's Curse,
-  which doesn't build now (the loader and `tools/recomp6502.py` refuse the
-  mapper). MMC5 is the largest of the NES mappers: PRG in 8 KB banks in four
-  modes with PRG RAM switchable among them, CHR banks apart for the
-  background and for 8x16 sprites, a scanline counter of its own (not the
-  MMC3's), a fill mode and an extended attribute mode in its own RAM, a
-  multiplier, and two more pulse channels. What Castlevania III uses of it
-  has to be found first.
-- [ ] **Mapper 40: the bank at `$C000`'s code.** `tools/recomp6502.py`
-  translates the fixed banks' code (`$6000`-`$BFFF` and `$E000`-`$FFFF`, one
-  `rcTable` from `$6000`), but the switched bank's at `$C000`-`$DFFF` is
-  interpreted: about 3% of Super Mario Bros. 2's time in World 1-1. Other
-  worlds may switch there more (only World 1-1 was tried).
+- [ ] **Mapper 5 (MMC5): Castlevania III, the rest.** It plays
+  interpreted, the first block of each of its 15 stages looking as on
+  Nestopia (checked by setting the stage, `$32`, before it loads), its
+  status bar and level as on a NES: its scanline IRQ (`mmc5IrqCheck`,
+  timed from where the game turns it on), the nametables' pages and ExRAM
+  and fill mode as nametables (`emu/mmc5.asm`: the rows above the IRQ's
+  line in plane A from row 32 with the pages and BG banks they had, in a
+  second BG tile set at tile $340, shown down to a line interrupt that
+  switches the planes' vertical scroll). The BG banks its IRQ handler
+  writes are kept apart from the rest (`mmc5WrChr`), as the slower 6502
+  here can take the IRQ while its NMI handler is still setting the status
+  bar's; a frame the IRQ doesn't reach keeps the screen as it was. It plays
+  recompiled too (60 game frames a second in 1-01, about 40-60 at the start
+  of the other stages; 6-10 interpreted), its NES RAM going as the
+  interpreter's frame by frame (paced builds). The recompiler takes MMC5's
+  PRG mode 2 as MMC3's mode 1 with a 16 KB slot: each bank pair's code at
+  $8000-$BFFF ('A' units, `mmc5_slots`), a bank's at $C000 where it looks
+  like code there (banks 11 and 30), the last bank's at $E000, and `$5115`
+  and `$5116` stores switch them inline (`mmc5_switch`). Its IRQ, as
+  mapper 40's, is checked with the NMI (`mmc5IrqArm` after `FamiMdVint`,
+  `rcMmc5Due`): taken only at the checks before backward jumps and between
+  interpreted instructions, so up to a loop's turn later than the
+  interpreter takes it, and a status bar's bottom line or two can show the
+  level's rows (or the other way round) in a few frames. Translated `$2007`
+  stores go by what the byte's page holds (`rcMmc5Nt`). Still to do: the
+  fourth and ninth stages crawl for a few seconds as they start,
+  recompiled or not, drawing their screens again and again (`mmc5Redraw`,
+  `mmc5Cell`); the recompiler reads some banks of data as code (about
+  3,000 unofficial opcode warnings: it translates every bank pair at
+  $8000); its handlers' `$2006` writes
+  that move the level's rows (`mmc5Addr`) haven't been seen in a stage
+  yet, so are untried; more IRQs a frame with other effects (its opening's
+  film frames, a chain of handlers 30-32, show some rows twice or with the
+  wrong banks; a line-by-line wave at `$A501`); other PRG and CHR modes;
+  its sound.
 - [ ] **Mapper 71's one-screen mirroring.** The BF9097 board's `$9000`-`$9FFF`
   register (Fire Hawk) is ignored (`mapper71Write`): the planes only show
   horizontal or vertical mirroring (`ppuSetMirror`).
@@ -266,6 +293,10 @@ finished in #1 to #6.
   one would get its data translated as code (harmless, but it takes room).
   Reading them as the code does (a pointer loaded from a table, then
   `LDA (ptr),Y` into a `JMP (ptr)`: Contra's at $E663) would be exact.
+  `jump_tables` also takes a jump pointer's two bytes stored as
+  constants (`LDA #lo`/`STA ptr`/`LDA #hi`/`STA ptr+1`, in a straight run),
+  into the pointer or into RAM arrays the code copies into it (Mega Man 5's
+  tasks and objects), but not ones built further apart or computed.
 - [ ] **FPS counter in more games.** A game frame ends, for the counter, where
   a wait loop of loads, compares and branches is left (`idle_loops` in
   `tools/recomp6502.py`). Panic Restaurant's wait loop calls a routine that
