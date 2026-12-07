@@ -617,30 +617,68 @@ def jump_tables(prg, insns, foreign=None, loads=None):
 		  'X': ('LDX', 'TAX', 'TSX', 'INX', 'DEX'), 'Y': ('LDY', 'TAY', 'INY', 'DEY')}
 
 	def stored_to(i):
-		"""Where a table load's value is stored: followed a few
-		instructions on, through JMPs, until stored or changed."""
-		r, pc = i.m[2], i.pc + i.n
+		"""Where a load's value is stored: followed a few instructions
+		on, through JMPs, until stored (not indexed) or changed. The
+		stores, (address, indexed), the last one not indexed if any."""
+		r, pc, sts = i.m[2], i.pc + i.n, []
 		for _ in range(8):
 			j = insns.get(pc)
 			if j is None or j.mode == 'rel' or j.m in ('JSR', 'RTS', 'RTI', 'BRK') or \
 			   (j.m == 'JMP' and j.mode != 'abs'):
-				return None
+				return sts
 			if j.m == 'ST' + r and j.mode in ('zp', 'abs'):
-				return j.arg
+				return sts + [(j.arg, False)]
+			if j.m == 'ST' + r and j.mode in ('zpx', 'zpy', 'absx', 'absy'):
+				sts.append((j.arg, True))
 			if j.m in WRITES[r] or (r == 'A' and j.mode == 'acc'):
-				return None
+				return sts
 			pc = j.arg if j.m == 'JMP' else pc + j.n
-		return None
+		return sts
+
+	# RAM arrays a jump pointer's bytes are copied from, LDA lo,X / STA ptr
+	# / LDA hi,X / STA ptr+1, as objects keep their routine's address
+	# (Mega Man 5's: $0588,X and $05A0,X, into $00 and $01 for JMP ($0000)):
+	# what is stored there is a jump's target too
+	alo, ahi = {}, {}		# array -> (slot, the loads' addresses)
+	for i in insns.values():
+		if i.m in ('LDA', 'LDX', 'LDY') and i.mode in ('zp', 'zpx', 'zpy', 'abs', 'absx', 'absy') and \
+		   i.arg + (0 if i.mode in ('zp', 'abs') else 255) < 0x800:
+			st = stored_to(i)
+			if st and not st[-1][1]:
+				a = st[-1][0]
+				if a in slots: alo.setdefault(i.arg, {}).setdefault(a, set()).add(i.pc)
+				if a - 1 in slots: ahi.setdefault(i.arg, {}).setdefault(a - 1, set()).add(i.pc)
+	arrays = {}			# low bytes' array -> high bytes'
+	for l in alo:
+		for h in ahi:
+			if l not in slots and l != h and any(abs(a - b) <= 16 for s in alo[l] if s in ahi[h]
+							     for a in alo[l][s] for b in ahi[h][s]):
+				arrays[l] = h
+	lo_key = {a: a for a in arrays}
+	hi_key = {h: l for l, h in arrays.items()}
+
+	def lo_slot(sts):
+		"""The slot (or array) stores (stored_to) fill the low byte of:
+		the slot the direct one fills (as before arrays), else an array"""
+		if sts and not sts[-1][1] and sts[-1][0] in slots:
+			return sts[-1][0]
+		return next((lo_key[a] for a, x in sts if a in lo_key), None)
+
+	def hi_slot(sts):
+		if sts and not sts[-1][1] and sts[-1][0] - 1 in slots:
+			return sts[-1][0] - 1
+		return next((hi_key[a] for a, x in sts if a in hi_key), None)
 
 	lo, hi = {}, {}			# slot -> {table: loads' addresses}
 	for i in insns.values():
 		if loads is not None and i.mode in ('absx', 'absy') and readable(i.arg) and not prg.const(i.arg):
 			loads.add(i.arg)
 		if i.m in ('LDA', 'LDX', 'LDY') and i.mode in ('absx', 'absy') and readable(i.arg):
-			s = stored_to(i)
-			if s is not None:
-				if s in slots: lo.setdefault(s, {}).setdefault(i.arg, set()).add(i.pc)
-				if s - 1 in slots: hi.setdefault(s - 1, {}).setdefault(i.arg, set()).add(i.pc)
+			st = stored_to(i)
+			s = lo_slot(st)
+			if s is not None: lo.setdefault(s, {}).setdefault(i.arg, set()).add(i.pc)
+			s = hi_slot(st)
+			if s is not None: hi.setdefault(s, {}).setdefault(i.arg, set()).add(i.pc)
 
 	def near(l, h, slot):
 		"""MMC3 PRG mode 1: are a load of the low bytes and one of the high
@@ -670,6 +708,43 @@ def jump_tables(prg, insns, foreign=None, loads=None):
 			if plausible_code(prg, a):
 				found.add(a)
 				rts.add(a)
+	# a jump pointer's two bytes stored as constants, LDA #lo / STA ptr /
+	# LDA #hi / STA ptr+1 (either way round, through any register), in a
+	# straight run, for a JMP (ptr) later, maybe after the bytes have been
+	# copied elsewhere and back (Mega Man 5's tasks: LDA #$DB / STA $94 /
+	# LDA #$46 / STA $93 / ... JSR $FEF3 starts one at $DB46, which its
+	# task loop's JMP ($0093) goes to), or into an array of them (its
+	# objects' next routine)
+	for pc in order:
+		reg, got, q = {}, {}, pc
+		for _ in range(6):
+			j = insns.get(q)
+			if j is None:
+				break
+			if j.m in ('LDA', 'LDX', 'LDY') and j.mode == 'imm':
+				reg[j.m[2]] = j.arg
+			elif j.m in ('STA', 'STX', 'STY') and j.mode in ('zp', 'abs', 'zpx', 'zpy', 'absx', 'absy'):
+				r = j.m[2]
+				st = [(j.arg, j.mode not in ('zp', 'abs'))]
+				if r in reg:
+					if lo_slot(st) is not None:
+						got[(lo_slot(st), 0)] = reg[r]
+					if hi_slot(st) is not None:
+						got[(hi_slot(st), 1)] = reg[r]
+			elif j.mode == 'rel' or j.m in ('JSR', 'JMP', 'RTS', 'RTI', 'BRK', 'PLA', 'PLP'):
+				break
+			else:
+				for r, ms in WRITES.items():
+					if j.m in ms or (r == 'A' and j.mode == 'acc'):
+						reg.pop(r, None)
+			if j.succ != [q + j.n]:
+				break
+			q += j.n
+		for s, k in got:
+			if k == 0 and (s, 1) in got:
+				a = got[(s, 0)] | got[(s, 1)] << 8
+				if a >= CODE_LO and plausible_code(prg, a):
+					found.add(a)
 	for l, h, add in pairs:
 		if not (prg.const(l) and prg.const(h)):
 			if not (prg.const(l) or prg.const(h)) and prg.region(l) == prg.region(h):
@@ -679,7 +754,7 @@ def jump_tables(prg, insns, foreign=None, loads=None):
 		if h == l + 1:			# interleaved: low, high, low, high...
 			step, n = 2, 64
 		else:
-			n = h - l if 0 < h - l <= 128 else 64
+			n = h - l if 0 < h - l <= 256 else 64
 		for k in range(0, n * step, step):
 			if not (prg.const(l + k) and prg.const(h + k)):
 				break
@@ -888,11 +963,13 @@ def nest_ok(prg, u):
 	it) has to be translated code's (rcRti) to come back. So not if
 	the handlers' code from the NMI vector, and the IRQ's where the
 	mapper has an IRQ (or the code runs BRK), in this unit (the fixed
-	code) and the routines it calls there, reads the stack pointer
-	(TSX: it might look below its own frame, where a light copy's
-	caller pushed no return address) or goes to code the interpreter
-	runs (RAM, or its own that isn't translated). A computed jump there
-	may go to any jump table's code it has."""
+	code) and the routines it calls there, and where those return to,
+	reads the stack pointer (TSX: it might look below its own frame,
+	where a light copy's caller pushed no return address) or goes to
+	code the interpreter runs (RAM, or its own that isn't translated;
+	an unofficial opcode is taken for data that a branch always taken
+	skips). A computed jump there may go to any jump table's code it
+	has."""
 	insns, vec = u['insns'], u['vectors']
 	work, seen = [vec[0]] + ([vec[2]] if prg.irq else []), set()
 	while work:
@@ -905,11 +982,16 @@ def nest_ok(prg, u):
 		if not prg.has(pc):
 			continue			# a bank's code, translated there
 		i = insns.get(pc)
+		if i is None and prg.m40 and 0xC000 <= pc < 0xE000:
+			continue			# (mapper 40: the banks' own, there)
+		if i is None and prg.byte(pc) not in OPS:
+			continue			# (data)
 		if i is None or i.m == 'TSX':
 			return False
 		work += [t for t in i.succ if t is not None]
-		if i.m == 'JSR':
-			work.append(i.arg)
+		if i.m == 'JSR':			# and where it returns (a jump
+			work.append(i.arg)		# engine's: its table's code)
+			work += [i.pc + i.n] if i.table is None else i.table
 		elif i.m == 'BRK':
 			work.append(vec[2])
 		elif i.m == 'JMP' and i.mode == 'ind':

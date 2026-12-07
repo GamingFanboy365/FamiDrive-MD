@@ -191,10 +191,12 @@ handheld's differences.
   stage where it's busy (60 where it's quiet, and on its title screen), its music at full
   speed; that stage is the only one tried. Interpreted, it runs at about 12, and its title
   screen misses some of its tiles
-- Mega Man 5 (MMC3) plays recompiled, at about 27-30 game frames per second in the jungle
-  stage with tigers (dips to 15-20 in busy parts), the only one tried. Its Capcom logo and stages
+- Mega Man 5 (MMC3) plays recompiled, at about 55-60 game frames per second in the jungle
+  stage with tigers (dips to about 40 in busy parts) and about 45 in Gravity Man's, the ones
+  tried. It ran at 20-30 before the recompiler found the routines its tasks and objects start
+  through pointers they store as constants, which were interpreted. Its Capcom logo and stages
   used to show the wrong nametable's rows, and about half the picture scrolled as Mega Man
-  moved. After Mega Man dies the stage shows white for a few seconds, where a NES fades to
+  moved. After a death the stage once showed white for a few seconds, where a NES fades to
   black (TODO.md)
 - Super Mario Bros. 2 (Japan), the cartridge conversion (mapper 40), plays recompiled, at 60
   game frames per second in World 1-1 and World 5-1 (reached by setting the world number at the

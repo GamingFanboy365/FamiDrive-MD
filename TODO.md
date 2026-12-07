@@ -14,7 +14,11 @@ finished in #1 to #6.
   code the recompiler hadn't found (`rcInterpStep`). It depends on timing: the
   same input by game frame (`$92`), or a build with a trace added, dies
   without it. Next: catch the jump into that code (its bank, R6 = `$17`, and
-  where it came from) in the run that shows it.
+  where it came from) in the run that shows it. Not seen since the
+  recompiler finds the routines its tasks and objects start through stored
+  pointers (`jump_tables`: nothing interpreted in 9 runs of 9000 frames,
+  where before 3 of 9 hung, an interpreted object routine's RTS at bank
+  29's `$B187` going to `$0592`), but not shown fixed either.
 - [ ] **Controller reads after the 8th bit.** `APU_Input_1`/`APU_Input_2` shift
   in zeros, so a 9th read of `$4016`/`$4017` returns 0. A standard NES pad
   returns 1, and some games check for it. Reads while the strobe is held high
@@ -264,6 +268,10 @@ finished in #1 to #6.
   one would get its data translated as code (harmless, but it takes room).
   Reading them as the code does (a pointer loaded from a table, then
   `LDA (ptr),Y` into a `JMP (ptr)`: Contra's at $E663) would be exact.
+  `jump_tables` also takes a jump pointer's two bytes stored as
+  constants (`LDA #lo`/`STA ptr`/`LDA #hi`/`STA ptr+1`, in a straight run),
+  into the pointer or into RAM arrays the code copies into it (Mega Man 5's
+  tasks and objects), but not ones built further apart or computed.
 - [ ] **FPS counter in more games.** A game frame ends, for the counter, where
   a wait loop of loads, compares and branches is left (`idle_loops` in
   `tools/recomp6502.py`). Panic Restaurant's wait loop calls a routine that
