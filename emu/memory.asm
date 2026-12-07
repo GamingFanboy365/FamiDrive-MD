@@ -647,6 +647,9 @@ mmc5Write:
 		moveq	#0,d7
 .arm:
 		move.w	mmc5IrqOn(a4),mmc5IrqArm(a4)	; (it comes at its line: mmc5IrqCheck,
+		if RECOMP				; rcMmc5Due, ...
+		move.w	mmc5IrqOn(a4),mmc5IrqArmW(a4)
+		endif
 		tst.w	mmc5InIrq(a4)			; its lines from here, but for the next
 		bne.s	.armed				; one's, set in its handler)
 		move.w	sr,-(sp)
@@ -730,11 +733,26 @@ mmc5WrPrg:
 		moveq	#0,d6			; $8000-$BFFF: the frame of its first
 		move.b	d7,d6			; 8 KB
 		andi.w	#prgBank8Mask&$FE,d6
+		if RECOMP
+		moveq	#7,d5			; (its code there: emu/recomp.asm)
+		jsr	(rcPrgSlot).l
+		endif
 		swap	d6
 		lsr.l	#1,d6			; * 32 KB
 		addi.l	#PRG_FRAMES,d6
 		cmpa.l	d6,a1
 		beq.s	.done
+		if RECOMP
+		move.l	a0,d4			; translated code: a0 = a1+$8000,
+		sub.l	a1,d4			; which goes with a1
+		cmpi.l	#$8000,d4
+		bne.s	.pc
+		movea.l	d6,a1
+		move.l	d6,cpuPrgImg(a4)
+		lea	(a1,d4.l),a0
+		emuNext
+.pc:
+		endif
 		move.l	a0,d4			; the code's place in its frame: if it
 		andi.l	#$7FFF,d4		; runs there ($8000-$BFFF, not in
 		movea.l	d6,a1			; RAM), it goes on in the new one

@@ -159,8 +159,25 @@ finished in #1 to #6.
   switches the planes' vertical scroll). The BG banks its IRQ handler
   writes are kept apart from the rest (`mmc5WrChr`), as the slower 6502
   here can take the IRQ while its NMI handler is still setting the status
-  bar's; a frame the IRQ doesn't reach keeps the screen as it was. Still to
-  do: the recompiler (it refuses mapper 5); its handlers' `$2006` writes
+  bar's; a frame the IRQ doesn't reach keeps the screen as it was. It plays
+  recompiled too (60 game frames a second in 1-01, about 40-60 at the start
+  of the other stages; 6-10 interpreted), its NES RAM going as the
+  interpreter's frame by frame (paced builds). The recompiler takes MMC5's
+  PRG mode 2 as MMC3's mode 1 with a 16 KB slot: each bank pair's code at
+  $8000-$BFFF ('A' units, `mmc5_slots`), a bank's at $C000 where it looks
+  like code there (banks 11 and 30), the last bank's at $E000, and `$5115`
+  and `$5116` stores switch them inline (`mmc5_switch`). Its IRQ, as
+  mapper 40's, is checked with the NMI (`mmc5IrqArm` after `FamiMdVint`,
+  `rcMmc5Due`): taken only at the checks before backward jumps and between
+  interpreted instructions, so up to a loop's turn later than the
+  interpreter takes it, and a status bar's bottom line or two can show the
+  level's rows (or the other way round) in a few frames. Translated `$2007`
+  stores go by what the byte's page holds (`rcMmc5Nt`). Still to do: the
+  fourth and ninth stages crawl for a few seconds as they start,
+  recompiled or not, drawing their screens again and again (`mmc5Redraw`,
+  `mmc5Cell`); the recompiler reads some banks of data as code (about
+  3,000 unofficial opcode warnings: it translates every bank pair at
+  $8000); its handlers' `$2006` writes
   that move the level's rows (`mmc5Addr`) haven't been seen in a stage
   yet, so are untried; more IRQs a frame with other effects (its opening's
   film frames, a chain of handlers 30-32, show some rows twice or with the

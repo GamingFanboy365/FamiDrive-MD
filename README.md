@@ -11,7 +11,8 @@ Nemul, originally made by Mairtrus. Credit to Mairtrus for the original work.
 - Passes nestest's tests for all official 6502 opcodes
 - Mappers 0 (NROM), 1 (MMC1, with the last PRG bank fixed as Mega Man 2 uses it, or 32 KB at a
   time as the hack Super Mario Unlimited Deluxe does), 2 (UxROM),
-  3 (CNROM), 4 (MMC3, the ways Super Mario Bros. 2 and 3 and Mega Man 3 use it), 40 (NTDEC 2722,
+  3 (CNROM), 4 (MMC3, the ways Super Mario Bros. 2 and 3 and Mega Man 3 use it), 5 (MMC5, the way
+  Castlevania III uses it), 40 (NTDEC 2722,
   the cartridge conversion of the Famicom Disk System's Super Mario Bros. 2) and 71 (Camerica), with CHR-ROM or CHR-RAM, and PRG RAM at $6000-$7FFF for mappers 1, 2,
   4 and 71
 - Working vertical scrolling using both scroll layers (the NES map height differs from the MD's)
@@ -39,7 +40,7 @@ The build uses the [AS macro assembler](http://john.ccac.rwth-aachen.de:8000/as/
 while the game runs. Games that use a lot of CPU run many times faster: Pinball's gameplay goes
 from about 3.5 to about 55 game frames per second, as fast as on a NES (which also drops frames
 when the game is busy). Super Mario Bros., Balloon Fight, Ice Climber and Excitebike run at full
-speed (60) while you play. Games with banked PRG-ROM (mappers 2, 4 and 71) are translated a bank at a
+speed (60) while you play. Games with banked PRG-ROM (mappers 2, 4, 5 and 71) are translated a bank at a
 time: Super Mario Bros. 2 goes from about 6 to 60 game frames per second in most of its levels, and
 Super Mario Bros. 3, whose MMC3 switches 8 KB banks at $A000 and $C000 apart, from about 6 to 60
 in World 1-1's quieter parts and while it scrolls, and to about 55-58 in its busiest moments.
@@ -206,6 +207,13 @@ handheld's differences.
   runs at 6-8
 - Castlevania II: Simon's Quest (MMC1) plays recompiled, at about 50-60 game frames per second
   in its first town, the only part tried. Its top 7 lines showed the other nametable
+- Castlevania III: Dracula's Curse (MMC5) plays recompiled, at 60 game frames per second in its
+  first block (1-01, with dips to about 52-58 for a second where it's busy; about 9-10 interpreted),
+  its NES RAM going as the interpreter's frame by frame. The first blocks of all 15 of its stages
+  look as they do interpreted, and run at about 40-60 as they start (the second and seventh stages'
+  at about 40-45, where the interpreter runs at about 6-10). The fourth and ninth stages slow to a
+  crawl for a few seconds as they start, interpreted too: their screens are drawn again and again.
+  The FPS counter there covers the "BLK" number's last digits
 - Tiny Toon Adventures (MMC3) plays recompiled, at about 60 game frames per second in its first
   stage, the only one tried; the iris wipe when you lose a life closes in steps of 8 lines.
   Interpreted, it runs at a few frames per second
@@ -252,6 +260,10 @@ handheld's differences.
   frames per second (it stayed on a black screen interpreted, and its recompiled build didn't
   assemble). A short orange line at the top left corner of its screen is the last row of the
   sprites it parks at the top of the screen, lines a TV's overscan hides
+- Arkanoid (CNROM) plays, recompiled at full speed and interpreted at about 15-20 game frames
+  per second, steered with the d-pad (its Vaus paddle isn't emulated, but it takes a standard
+  controller too). The FPS counter shows 0 for it: the loop it waits for VBlank in isn't one
+  the recompiler counts
 - Some games do not work
 - Tested in emulators (Genesis Plus GX, BlastEm) and on an AtGames handheld, not on an original Mega Drive
 - An AtGames handheld seems to draw frames a little faster than a Mega Drive (about 61.7 a second by its

@@ -181,6 +181,8 @@ FamiMdVint	ds.w 1
 		if CODE_6000
 m40IrqOn	ds.w 1			; mapper 40: 1 while its IRQ counter runs (translated code's
 					; NMI checks see it: tst.l FamiMdVint, rcNmiDue)
+		elseif MMC5&&RECOMP
+mmc5IrqArm	ds.w 1			; MMC5, recompiled: mmc5IrqArm, here for the same (rcMmc5Due)
 		endif
 FamiPPUVint	ds.w 1
 ppuChrRam	ds.w 1			; 1 - pattern tables are CHR-RAM
@@ -252,6 +254,8 @@ nmiCredit	ds.w 1			; recompiled code: VBlanks not yet answered by an NMI (rcNmi)
 nmiWaitDue	ds.w 1			; and 1: one is due where the game waits for it (rcNmiWait)
 		if CODE_6000
 m40IrqOnW	ds.w 1			; m40IrqOn again, for the checks in loops that wait (tst.l nmiWaitDue)
+		elseif MMC5&&RECOMP
+mmc5IrqArmW	ds.w 1			; mmc5IrqArm again, for the same
 		endif
 nmiHold		ds.w 1			; 1: the game took its last NMI waiting for it
 chrSlotPtr	ds.l 8			; MMC3: the CHR-ROM data each 1 KB of the pattern tables shows,
@@ -259,7 +263,7 @@ chrStale	ds.w 1			; and those a3's copy is out of date for (bits 0-7, chrSync)
 prgFrameC	ds.l 1			; MMC3, 8 KB banks (PRG_8K): the frame of R6's bank, at PRG_R6 (PRG_FRAMES)
 rcCurTableC	ds.l 1			; and recompiled: the code of R6's bank there (rcCurTable: R7's)
 rcFrameC	ds.l 1			; and prgFrameC+$8000, to read R6's bank through (emu/recomp.asm)
-		if PRG_8K
+		if PRG_8K&&((MMC5=0)||(RECOMP=0))	; (MMC5 recompiled: with its variables, for room)
 rcCurCallA	ds.l 1			; and the routines of R7's bank, R6's, that other code calls (rcPrgSlot)
 rcCurCallC	ds.l 1
 		endif
@@ -377,7 +381,11 @@ chrDest		ds.w 1			; chrUpdate: 0 both tile sets, 1 the sprites', -1 the BG's
 chrBgSlotPtr	ds.l 4			; the CHR-ROM data each 1 KB of the BG set shows (chrDest -1)
 sprMode		ds.w 1			; as without MMC3_IRQ (no room among those)
 sprOam		ds.w 1
+		if RECOMP=0
 mmc5IrqArm	ds.w 1			; 1: its IRQ is to come this frame, at mmc5IrqLine (mmc5IrqCheck)
+		else
+mmc5Taking	ds.w 1			; (recompiled: mmc5IrqArm is after FamiMdVint) 1: rcNmiDue takes the IRQ
+		endif
 mmc5InIrq	ds.w 1			; 1: in its handler (mos_RTI: its RTI isn't the NMI handler's)
 mmc5Split	ds.w 1			; 1: its handler is yet to write $2000 or $2005 (mmc5SplitLine)
 mmc5ArmClock	ds.w 1			; ppuClock as the game turned it on, its lines counted from there
@@ -401,6 +409,10 @@ mmc5VsOn	ds.w 1			; 1: the IRQ came (mmc5VsTop at VBlank)
 mmc5HintOn	ds.w 1			; 1: MD_Hint is to write mmc5VsLv
 mmc5IrqBg	ds.b 4			; the BG's banks as its IRQ handler wrote them this frame,
 mmc5IrqBgMask	ds.w 1			; and which it wrote (bits 0-3: mmc5WrChr, mmc5Commit)
+		if RECOMP
+rcCurCallA	ds.l 1			; recompiled: as in the emulator's variables for MMC3 (rcPrgSlot)
+rcCurCallC	ds.l 1
+		endif
 mmc5VarsEnd	equ *
 		finish
 		if mmc5VarsEnd>RAM_Fami_Mmc5-RAM_Fami_Emu+$400

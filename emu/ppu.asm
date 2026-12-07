@@ -1016,7 +1016,8 @@ wrPPU_Data:
 ; byte or palette entry written as it is (recomp6502.py, Gen.ppu_store):
 ; it comes in at wrPPU_DataPal (d4 the entry's address, $3F00-$3F1F, d7
 ; its 6 bits), wrPPU_DataNt or ppuChrRamWrite (d4 the address, d7 the
-; byte)
+; byte). MMC5 takes every nametable byte, written as it is or not (the
+; copy needn't have what its page holds now)
 wrPPU_DataPal:
 		move.b	d7,(a3,d4.w)
 		moveq	#3,d6
