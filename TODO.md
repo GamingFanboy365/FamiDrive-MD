@@ -150,8 +150,9 @@ finished in #1 to #6.
   (`emu/mmc5.asm`: the rows above the IRQ's line drawn with the pages and BG
   banks the frame had then, in a second BG tile set at tile $340). Still to
   do: the recompiler (it refuses mapper 5); more IRQs a frame with other
-  effects (its handlers 30 and 31, a line-by-line wave at `$A501`); stages
-  other than 1-01 and its opening aren't checked yet; other PRG and CHR
+  effects (a line-by-line wave at `$A501`; its opening's chain of handlers
+  30-32 ends after the first, as a NES's, and shows right); stages other
+  than 1-01 aren't checked yet; other PRG and CHR
   modes; its sound.
 - [ ] **Mapper 71's one-screen mirroring.** The BF9097 board's `$9000`-`$9FFF`
   register (Fire Hawk) is ignored (`mapper71Write`): the planes only show

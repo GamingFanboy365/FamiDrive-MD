@@ -1661,6 +1661,8 @@ m40IrqCheck:
 mmc5IrqCheck:
 		tst.w	mmc5IrqOn(a4)
 		beq.w	.off
+		tst.w	mmc5IrqLine(a4)		; (line 0: never, as on a NES: Castlevania
+		beq.w	.off			; III's opening sets it to end its chain)
 		tst.w	cpuModeIntDis(a4)
 		bne.w	emuVint
 		move.w	sr,-(sp)		; its lines from where the game turned
