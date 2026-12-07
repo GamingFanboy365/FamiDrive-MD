@@ -11,14 +11,15 @@ finished in #1 to #6.
   That is the stage select's "boss chosen" flash (bank 23 at `$81F0`-`$820F`:
   `$0610` toggled with `EOR #$3F`, then `$0604`-`$060F` set to `$0F`), which
   Nestopia never runs at a death; much of that time went to interpreting
-  code the recompiler hadn't found (`rcInterpStep`). It depends on timing: the
-  same input by game frame (`$92`), or a build with a trace added, dies
-  without it. Next: catch the jump into that code (its bank, R6 = `$17`, and
-  where it came from) in the run that shows it. Not seen since the
+  code the recompiler hadn't found (`rcInterpStep`). Not seen since the
   recompiler finds the routines its tasks and objects start through stored
-  pointers (`jump_tables`: nothing interpreted in 9 runs of 9000 frames,
-  where before 3 of 9 hung, an interpreted object routine's RTS at bank
-  29's `$B187` going to `$0592`), but not shown fixed either.
+  pointers (`jump_tables`): 137 deaths in 17 runs over all 8 stages, the
+  palette buffer and the picture checked each frame against Nestopia's.
+  Still interpreted there, about 0.5% of the time: object routines a bank at
+  `$A000` stores into `$0588`/`$05A0` (Stone Man's bank `$1D` at `$A3BD`,
+  Gyro Man's `$0A` at `$A459`; 36 such stores in all), as only the unit
+  with the copy into the pointer (C28) knows those are pointer arrays.
+  Sharing the arrays a unit finds with every unit would take them in.
 - [ ] **Controller reads after the 8th bit.** `APU_Input_1`/`APU_Input_2` shift
   in zeros, so a 9th read of `$4016`/`$4017` returns 0. A standard NES pad
   returns 1, and some games check for it. Reads while the strobe is held high
@@ -147,17 +148,24 @@ finished in #1 to #6.
   as a program of its own (`prg32`), and every RTS goes through
   `rcDispatch`: a game switches banks in a routine every bank has at the
   same place, and returns into the new bank's code.
-- [ ] **Mapper 5 (MMC5): Castlevania III, the rest.** It plays stage 1-01
-  interpreted, at about 15 game frames per second, its status bar and level
-  as on a NES: its scanline IRQ (`mmc5IrqCheck`, timed from where the game
-  turns it on), the nametables' pages and ExRAM and fill mode as nametables
-  (`emu/mmc5.asm`: the rows above the IRQ's line drawn with the pages and BG
-  banks the frame had then, in a second BG tile set at tile $340). Still to
-  do: the recompiler (it refuses mapper 5); more IRQs a frame with other
-  effects (a line-by-line wave at `$A501`; its opening's chain of handlers
-  30-32 ends after the first, as a NES's, and shows right); stages other
-  than 1-01 aren't checked yet; other PRG and CHR
-  modes; its sound.
+- [ ] **Mapper 5 (MMC5): Castlevania III, the rest.** It plays
+  interpreted, the first block of each of its 15 stages looking as on
+  Nestopia (checked by setting the stage, `$32`, before it loads), its
+  status bar and level as on a NES: its scanline IRQ (`mmc5IrqCheck`,
+  timed from where the game turns it on), the nametables' pages and ExRAM
+  and fill mode as nametables (`emu/mmc5.asm`: the rows above the IRQ's
+  line in plane A from row 32 with the pages and BG banks they had, in a
+  second BG tile set at tile $340, shown down to a line interrupt that
+  switches the planes' vertical scroll). The BG banks its IRQ handler
+  writes are kept apart from the rest (`mmc5WrChr`), as the slower 6502
+  here can take the IRQ while its NMI handler is still setting the status
+  bar's; a frame the IRQ doesn't reach keeps the screen as it was. Still to
+  do: the recompiler (it refuses mapper 5); its handlers' `$2006` writes
+  that move the level's rows (`mmc5Addr`) haven't been seen in a stage
+  yet, so are untried; more IRQs a frame with other effects (its opening's
+  film frames, a chain of handlers 30-32, show some rows twice or with the
+  wrong banks; a line-by-line wave at `$A501`); other PRG and CHR modes;
+  its sound.
 - [ ] **Mapper 71's one-screen mirroring.** The BF9097 board's `$9000`-`$9FFF`
   register (Fire Hawk) is ignored (`mapper71Write`): the planes only show
   horizontal or vertical mirroring (`ppuSetMirror`).

@@ -383,13 +383,24 @@ mmc5Split	ds.w 1			; 1: its handler is yet to write $2000 or $2005 (mmc5SplitLin
 mmc5ArmClock	ds.w 1			; ppuClock as the game turned it on, its lines counted from there
 mmc5ShownChr	ds.b 12			; the banks the sprites' and BG's tile sets show (mmc5Commit)
 mmc5ShownTop	ds.b 4			; and the BG set at tile $340
-mmc5TopChr	ds.b 4			; the BG's banks as the IRQ came this frame (mmc5IrqSnap)
+mmc5TopChr	ds.b 4			; the BG's banks above the IRQ's line this frame (mmc5Commit)
 mmc5TopMap	ds.w 1			; and $5105
 mmc5IrqTook	ds.w 1			; and its line (0: it didn't come)
-mmc5ShowR	ds.w 1			; the screen: the IRQ's row (0: none),
-mmc5ShowTop	ds.w 1			; the pages above it,
+mmc5ShowTop	ds.w 1			; the screen: the pages above the IRQ's line,
 mmc5ShowBot	ds.w 1			; and from it on (mmc5Cell)
 chrTopSlotPtr	ds.l 4			; the CHR-ROM data each 1 KB of the BG set at tile $340 shows (chrDest -2)
+mmc5LvY		ds.w 1			; the Y its handler's $2006 points the PPU at (0-479; -1: none)
+mmc5TopR0	ds.w 1			; the rows above the IRQ's line shown (plane A, rows 32 on):
+mmc5TopR1	ds.w 1			; first and last (last < first: none),
+mmc5TopNt	ds.w 1			; of nametables 0 and 1 (0) or 2 and 3 (2)
+mmc5TopNtNew	ds.w 1			; (and this frame's: mmc5Commit)
+mmc5VsTop	ds.l 1			; the planes' vertical scroll above the IRQ's line (MD_Vint),
+mmc5VsLv	ds.l 1			; and from it on (MD_Hint),
+mmc5HintLine	ds.w 1			; from MD line ($8A: the line before; 0: no line interrupt)
+mmc5VsOn	ds.w 1			; 1: the IRQ came (mmc5VsTop at VBlank)
+mmc5HintOn	ds.w 1			; 1: MD_Hint is to write mmc5VsLv
+mmc5IrqBg	ds.b 4			; the BG's banks as its IRQ handler wrote them this frame,
+mmc5IrqBgMask	ds.w 1			; and which it wrote (bits 0-3: mmc5WrChr, mmc5Commit)
 mmc5VarsEnd	equ *
 		finish
 		if mmc5VarsEnd>RAM_Fami_Mmc5-RAM_Fami_Emu+$400
@@ -734,6 +745,13 @@ MD_Vint:
 		move.w	#$8F02,4(a6)
 		move.l	#$40000010,4(a6)
 		move.l	(a0),(a6)
+		if MMC5
+		tst.w	mmc5VsOn(a4)			; (MMC5: above its IRQ's line, the
+		beq.s	.vs_mmc5			; rows of plane A from 32: mmc5Commit)
+		move.l	#$40000010,4(a6)
+		move.l	mmc5VsTop(a4),(a6)
+.vs_mmc5:
+		endif
 		lea	vdpSprData(a4),a0		; its sprite table
 		adda.w	d2,a0
 		if FPS
@@ -824,6 +842,23 @@ MD_Vint:
 		move.w	#$8ADF,4(a6)
 .part_done:
 		endif
+		if MMC5
+		move.w	mmc5HintLine(a4),d0		; MMC5: the line interrupt before
+		move.w	d0,mmc5HintOn(a4)		; its IRQ's line sets the planes'
+		beq.s	.hint_off			; vertical scroll for the rows from
+		ori.w	#$8A00,d0			; there (MD_Hint)
+		move.w	d0,4(a6)
+		bset	#4,vdpReg00+1(a4)		; line interrupts on
+		bne.s	.hint_done
+		move.w	vdpReg00(a4),4(a6)
+		bra.s	.hint_done
+.hint_off:
+		bclr	#4,vdpReg00+1(a4)		; and off
+		beq.s	.hint_done
+		move.w	vdpReg00(a4),4(a6)
+		move.w	#$8ADF,4(a6)
+.hint_done:
+		endif
 		endif
 		bsr.w	apuUpdate			; needs the Z80 bus
 		move.w	#0,(z80_bus).l			; Release Z80
@@ -897,6 +932,15 @@ MD_Hint:
 		move.l	(RAM_Fami_Emu+partVs).l,($C00000).l
 		move.w	#$8AFF,($C00004).l
 .done:
+		endif
+		if MMC5
+		tst.w	(RAM_Fami_Emu+mmc5HintOn).l
+		beq.s	.done_mmc5
+		clr.w	(RAM_Fami_Emu+mmc5HintOn).l
+		move.l	#$40000010,($C00004).l
+		move.l	(RAM_Fami_Emu+mmc5VsLv).l,($C00000).l
+		move.w	#$8AFF,($C00004).l
+.done_mmc5:
 		endif
 		rte
 
@@ -1033,6 +1077,8 @@ Fami_LoadRom:
 		move.l	#$FFFFFFFF,mmc5ShownTop(a3)	; tile $340, nothing yet
 		move.w	#$FFFF,mmc5ShowTop(a3)		; (the planes drawn at the first
 		move.w	#$FFFF,mmc5ShowBot(a3)		; NMI: mmc5Commit)
+		move.w	#-1,mmc5LvY(a3)
+		move.w	#-1,mmc5TopR1(a3)
 		endif
 		move.w	#1,cpuWram(a3)
 		lea	(RAM_Fami_WRAM).l,a5	; and PRG RAM, cleared

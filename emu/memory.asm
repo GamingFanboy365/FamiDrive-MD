@@ -750,13 +750,26 @@ mmc5WrPrg:
 
 ; $5120-$512B: CHR banks of 1 KB (mode 3): the sprites' tile set from
 ; $5120-$5127 ($0000-$1FFF), the BG's from $5128-$512B ($0000-$0FFF,
-; whichever table $2000 picks), apart (mmc5Commit, chrDest)
+; whichever table $2000 picks), apart (mmc5Commit, chrDest). The BG's
+; as its IRQ handler writes them are kept apart (mmc5IrqBg): on a NES
+; Castlevania III's NMI handler sets the status bar's long before the
+; IRQ, here the IRQ can come in the middle of that (the 6502 is slower).
 mmc5WrChr:
 		cmpi.b	#$2C,d4
 		bcc.s	.done
 		moveq	#0,d5
 		move.b	d4,d5
 		subi.w	#$20,d5
+		cmpi.w	#8,d5
+		bcs.s	.regs
+		tst.w	mmc5InIrq(a4)
+		beq.s	.regs
+		subq.w	#8,d5
+		lea	mmc5IrqBg(a4),a5
+		move.b	d7,(a5,d5.w)
+		bset	d5,mmc5IrqBgMask+1(a4)
+		emuNext
+.regs:
 		lea	mmc5ChrRegs(a4),a5	; (on screen as the frame ends:
 		move.b	d7,(a5,d5.w)		; mmc5Commit)
 .done:

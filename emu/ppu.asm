@@ -155,6 +155,10 @@ wrPPU_Ctrl:
 	; the higher with nametable Y 1), so a new one after it reorders
 	; them. Mega Man 5 writes $2005, then $2000 with nametable 2, and
 	; its logo and stages showed nametable 0's rows.
+		if MMC5
+		tst.w	mmc5InIrq(a4)		; (MMC5's IRQ handler: not this frame's,
+		bne.s	.nt_y_same		; mmc5Addr)
+		endif
 		move.l	vdpScrlY(a4),d4
 		move.w	d4,d6			; plane B's
 		swap	d4			; plane A's
@@ -286,6 +290,13 @@ wrPPU_Scroll:
 		beq.s	.no_mmc5
 		bsr.w	mmc5SplitLine
 .no_mmc5:
+		tst.w	mmc5InIrq(a4)		; MMC5's IRQ handler: its Y (the second
+		beq.s	.not_irq		; byte) is for the next frame on a NES
+		tst.w	ppuAddrLatch(a4)	; (the frame's comes from its $2006,
+		beq.s	.not_irq		; mmc5Addr)
+		clr.w	ppuAddrLatch(a4)
+		emuNext
+.not_irq:
 		endif
 		if CODE_6000
 		tst.w	m40Split(a4)
@@ -850,6 +861,14 @@ wrPPU_Addr:
 		move.w	ppuAddrLatch(a4),d4
 		move.b	d7,ppuAddrBase(a4,d4.w)
 		eori.w	#1,ppuAddrLatch(a4)
+		if MMC5
+		tst.w	d4			; MMC5's IRQ handler's second byte: the
+		beq.s	.no_mmc5		; rows from its line (mmc5Addr)
+		tst.w	mmc5InIrq(a4)
+		beq.s	.no_mmc5
+		bsr.w	mmc5Addr
+.no_mmc5:
+		endif
 		if MMC3_IRQ
 		tst.w	cpuInIrq(a4)		; in the IRQ handler: where the rows
 		beq.s	.main			; below its line begin (splitDone)
@@ -910,6 +929,12 @@ wrPPU_AddrPair:
 .pair:
 		move.b	d7,ppuAddrBase(a4)	; (the latch ends as it was)
 		move.b	d6,ppuAddrBase+1(a4)
+		if MMC5
+		tst.w	mmc5InIrq(a4)
+		beq.s	.no_mmc5
+		bsr.w	mmc5Addr
+.no_mmc5:
+		endif
 		if MMC3_IRQ
 		tst.w	cpuInIrq(a4)
 		beq.s	.main
