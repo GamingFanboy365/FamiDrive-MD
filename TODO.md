@@ -143,14 +143,16 @@ finished in #1 to #6.
   as a program of its own (`prg32`), and every RTS goes through
   `rcDispatch`: a game switches banks in a routine every bank has at the
   same place, and returns into the new bank's code.
-- [ ] **Mapper 5 (MMC5).** Asked for, for Castlevania III: Dracula's Curse,
-  which doesn't build now (the loader and `tools/recomp6502.py` refuse the
-  mapper). MMC5 is the largest of the NES mappers: PRG in 8 KB banks in four
-  modes with PRG RAM switchable among them, CHR banks apart for the
-  background and for 8x16 sprites, a scanline counter of its own (not the
-  MMC3's), a fill mode and an extended attribute mode in its own RAM, a
-  multiplier, and two more pulse channels. What Castlevania III uses of it
-  has to be found first.
+- [ ] **Mapper 5 (MMC5): Castlevania III, the rest.** It boots, shows its
+  title and name entry and plays stage 1-01 interpreted, at about 15 game
+  frames per second, its status bar at the top as on a NES (`mmc5Write`,
+  `mmc5Read`, `chrDest`: its PRG mode 2 in `PRG_FRAMES`, CHR mode 3 with the
+  sprites' and the BG's 1 KB banks apart). Still to do: its scanline IRQ
+  (`$5203`, `$5204`), whose handler switches the BG's and sprites' banks
+  below the status bar (without it the level shows the status bar's
+  tiles); the nametables' pages (`$5105`: ExRAM as a nametable and fill
+  mode, for its opening; now taken as horizontal or vertical mirroring,
+  `mmc5NtSet`); the recompiler; other PRG and CHR modes; its sound.
 - [ ] **Mapper 40: the bank at `$C000`'s code.** `tools/recomp6502.py`
   translates the fixed banks' code (`$6000`-`$BFFF` and `$E000`-`$FFFF`, one
   `rcTable` from `$6000`), but the switched bank's at `$C000`-`$DFFF` is

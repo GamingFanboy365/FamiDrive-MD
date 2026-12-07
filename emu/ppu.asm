@@ -1457,7 +1457,9 @@ chrBgSet:
 		eor.b	d4,d5
 		bpl.s	.same
 		eori.b	#$80,ppuChrBank+1(a4)
-		bra.s	chrLoadBg
+		if MMC5=0			; (MMC5: the BG set is its own banks',
+		bra.s	chrLoadBg		; whichever table $2000 picks)
+		endif
 .same:
 		rts
 
@@ -1641,6 +1643,16 @@ chrSync:
 
 chrUpdate:
 		movem.l	d0-d3/d5-d7/a1-a3/a5,-(sp)
+		if MMC5
+		tst.w	chrDest(a4)		; MMC5: the BG's banks are their own
+		bpl.s	.both			; (chrBgSlotPtr), 1 KB each
+		move.w	d4,d5
+		rol.w	#6,d5
+		lsl.w	#2,d5
+		lea	chrBgSlotPtr(a4),a1
+		bra.s	.slot
+.both:
+		endif
 		move.w	d4,d5			; its 1 KB (d4 / $400), and for 2 KB
 		rol.w	#6,d5			; the next: a2, the data there now,
 		bset	d5,chrStale+1(a4)	; and the new from here on (and the
@@ -1661,6 +1673,16 @@ chrUpdate:
 		move.l	a0,(a1,d5.w)
 		lsr.w	#4,d6			; d6: tiles
 		moveq	#-1,d7			; d7: VRAM for the first in the BG
+		if MMC5
+		tst.w	chrDest(a4)		; (MMC5: the sprites' banks aren't the
+		beq.s	.dest_both		; BG's, and the BG's are its own)
+		bpl.s	.not_bg
+		move.w	d4,d7
+		andi.w	#$FFF,d7
+		add.w	d7,d7
+		bra.s	.not_bg
+.dest_both:
+		endif
 		move.w	d4,d2			; set, if it's the BG's table
 		lsr.w	#5,d2			; (their table ($1000) -> bit 7,
 		move.b	ppuChrBank+1(a4),d1	; the BG's: bit 7)
@@ -1686,6 +1708,12 @@ chrUpdate:
 		beq.s	.key_kb
 		addq.w	#2,d1
 .key_kb:
+		if MMC5
+		tst.w	chrDest(a4)		; (the BG's alone: another switch)
+		bpl.s	.key_dest
+		addq.w	#4,d1
+.key_dest:
+		endif
 		cmpa.l	(a3),a0
 		bne.s	.miss
 		cmpa.l	4(a3),a2
@@ -1782,11 +1810,16 @@ chrUpdate:
 		move.w	d7,d0
 		bsr.s	.queue
 .sprites:
+		if MMC5
+		tst.w	chrDest(a4)		; (MMC5: not the BG's banks)
+		bmi.s	.flushed
+		endif
 		lea	(CHR_MD+NES_CHR8*$4000).l,a0	; into the sprite set for their
 		move.w	d4,d0				; table: VRAM $2000 + tile * 32
 		add.w	d0,d0
 		addi.w	#$2000,d0
 		bsr.s	.queue
+.flushed:
 		movem.l	(sp)+,d0/a0-a1
 		rts
 

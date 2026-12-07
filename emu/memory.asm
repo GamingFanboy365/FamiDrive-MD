@@ -72,6 +72,10 @@ rdFrom_WRAM:
 ; ----------------------------------------------------------------
 
 rdFrom_APU:
+		if MMC5
+		cmpi.b	#$50,d6			; MMC5's registers and ExRAM
+		bcc.w	mmc5Read
+		endif
 		cmpi.b	#$1F,d4
 		bhi.w	rdAPU_OpenBus
 
@@ -596,6 +600,242 @@ mapper40Write:
 		emuNext
 		endif
 
+		if MMC5
+; --------------------------------------------------------
+; Mapper 5, MMC5, as Castlevania III uses it: PRG mode 2 (a 16 KB bank
+; at $8000, $5115, and an 8 KB one at $C000, $5116; the last at $E000:
+; PRG_FRAMES, a1 and prgFrameC as MMC3's R7 and R6), CHR mode 3 (1 KB
+; banks: $5120-$5127 the sprites', $5128-$512B the BG's, chrDest), the
+; nametables' pages ($5105), the IRQ's line ($5203, $5204), the
+; multiplier ($5205, $5206) and ExRAM ($5C00-$5FFF). Its sound
+; ($5000-$5015) isn't played.
+;
+; d6.b - $50-$5F, d4.b - the address's low byte, d7.b - the value
+; --------------------------------------------------------
+
+mmc5Write:
+		cmpi.b	#$5C,d6
+		bcc.s	.exram
+		cmpi.b	#$51,d6
+		beq.s	.r51
+		cmpi.b	#$52,d6
+		beq.s	.r52
+		emuNext
+.exram:
+		move.w	d6,d5
+		lsl.w	#8,d5
+		move.b	d4,d5
+		andi.w	#$3FF,d5
+		lea	(RAM_Fami_ExRam).l,a5
+		move.b	d7,(a5,d5.w)
+		emuNext
+.r52:
+		cmpi.b	#$03,d4
+		bne.s	.not_line
+		move.b	d7,mmc5IrqLine+1(a4)
+		emuNext
+.not_line:
+		cmpi.b	#$04,d4
+		bne.s	.not_irq
+		andi.w	#$80,d7
+		move.w	d7,mmc5IrqOn(a4)
+		moveq	#0,d7
+		emuNext
+.not_irq:
+		cmpi.b	#$05,d4
+		bne.s	.not_mul_a
+		move.b	d7,mmc5Mul(a4)
+		emuNext
+.not_mul_a:
+		cmpi.b	#$06,d4
+		bne.s	.r52_done
+		move.b	d7,mmc5Mul+1(a4)
+.r52_done:
+		emuNext
+.r51:
+		cmpi.b	#$20,d4
+		bcc.w	mmc5WrChr
+		cmpi.b	#$13,d4
+		bcc.w	mmc5WrPrg
+		moveq	#0,d5
+		move.b	d7,d5
+		cmpi.b	#$00,d4
+		bne.s	.not_prg_mode
+		andi.w	#3,d5
+		move.w	d5,mmc5PrgMode(a4)
+		emuNext
+.not_prg_mode:
+		cmpi.b	#$01,d4
+		bne.s	.not_chr_mode
+		andi.w	#3,d5
+		move.w	d5,mmc5ChrMode(a4)
+		emuNext
+.not_chr_mode:
+		cmpi.b	#$04,d4
+		bne.s	.not_ex_mode
+		andi.w	#3,d5
+		move.w	d5,mmc5ExMode(a4)
+		emuNext
+.not_ex_mode:
+		cmpi.b	#$05,d4
+		bne.s	.not_nt
+		move.w	d5,mmc5NtMap(a4)
+		bsr.w	mmc5NtSet
+		emuNext
+.not_nt:
+		cmpi.b	#$06,d4
+		bne.s	.not_fill
+		move.w	d5,mmc5FillTile(a4)
+		emuNext
+.not_fill:
+		cmpi.b	#$07,d4
+		bne.s	.done
+		andi.w	#3,d5
+		move.w	d5,mmc5FillAttr(a4)
+.done:
+		emuNext
+
+; $5113-$5117: PRG banks. Mode 2: $5115 the 16 KB at $8000 (its frame
+; in a1), $5116 the 8 KB at $C000 (prgFrameC, as MMC3's R6: mmc3Prg1);
+; the last is at $E000 in every frame ($5117). PRG RAM is always at
+; $6000 ($5113).
+mmc5WrPrg:
+		cmpi.b	#$16,d4
+		bne.s	.not_c000
+		moveq	#6,d5			; $C000: as MMC3's R6 at $C000
+		andi.b	#$7F,d7
+		bra.w	mmc3Prg1
+.not_c000:
+		cmpi.b	#$15,d4
+		bne.s	.done
+		moveq	#0,d6			; $8000-$BFFF: the frame of its first
+		move.b	d7,d6			; 8 KB
+		andi.w	#prgBank8Mask&$FE,d6
+		swap	d6
+		lsr.l	#1,d6			; * 32 KB
+		addi.l	#PRG_FRAMES,d6
+		cmpa.l	d6,a1
+		beq.s	.done
+		move.l	a0,d4			; the code's place in its frame: if it
+		andi.l	#$7FFF,d4		; runs there ($8000-$BFFF, not in
+		movea.l	d6,a1			; RAM), it goes on in the new one
+		move.l	d6,cpuPrgImg(a4)
+		btst	#14,d4
+		bne.s	.done
+		cmpa.l	#$400000,a0
+		bcc.s	.done
+		movea.l	d6,a0
+		adda.w	d4,a0
+.done:
+		emuNext
+
+; $5120-$512B: CHR banks of 1 KB (mode 3): the sprites' tile set from
+; $5120-$5127 ($0000-$1FFF), the BG's from $5128-$512B ($0000-$0FFF,
+; whichever table $2000 picks), apart (chrUpdate, chrDest)
+mmc5WrChr:
+		cmpi.b	#$2C,d4
+		bcc.s	.done
+		moveq	#0,d5
+		move.b	d4,d5
+		subi.w	#$20,d5
+		lea	mmc5ChrRegs(a4),a5
+		cmp.b	(a5,d5.w),d7		; (games set them again and again)
+		beq.s	.done
+		move.b	d7,(a5,d5.w)
+		tst.w	ppuChrRam(a4)
+		bne.s	.done
+		movem.l	d0/a0,-(sp)
+		moveq	#0,d0
+		move.b	d7,d0
+		andi.w	#chrBankMask,d0
+		lsl.l	#8,d0			; * 1 KB
+		lsl.l	#2,d0
+		movea.l	emuChrRom(a4),a0
+		adda.l	d0,a0
+		move.w	#1,chrDest(a4)		; the sprites'
+		cmpi.w	#8,d5
+		bcs.s	.place
+		subq.w	#8,d5
+		move.w	#-1,chrDest(a4)		; the BG's
+.place:
+		move.w	d5,d4			; * 1 KB: where
+		lsl.w	#8,d4
+		lsl.w	#2,d4
+		move.w	#$400,d6
+		bsr.w	chrUpdate
+		clr.w	chrDest(a4)
+		movem.l	(sp)+,d0/a0
+.done:
+		emuNext
+
+; $5105: the nametables' pages, 2 bits each (0, 1: the PPU's 2 KB of
+; nametable RAM; 2: ExRAM; 3: fill mode). For now as horizontal or
+; vertical mirroring: vertical where the first two differ.
+mmc5NtSet:
+		move.w	d7,-(sp)
+		move.w	mmc5NtMap(a4),d7
+		move.w	d7,d5
+		lsr.w	#2,d5
+		eor.w	d5,d7
+		andi.w	#3,d7
+		sne	d7
+		andi.w	#1,d7
+		jsr	ppuSetMirror
+		move.w	(sp)+,d7
+		rts
+
+; Reads: $5204 the IRQ's status (bit 7: it came, cleared by the read),
+; $5205, $5206 the product, $5C00-$5FFF ExRAM. Else open bus.
+mmc5Read:
+		cmpi.b	#$5C,d6
+		bcc.s	.exram
+		cmpi.b	#$52,d6
+		bne.w	rdAPU_OpenBus
+		cmpi.b	#$04,d4
+		bne.s	.not_status
+		move.b	mmc5IrqPend+1(a4),d7	; bit 7: the IRQ came (and no more)
+		clr.w	mmc5IrqPend(a4)
+		move.w	ppuMaskOn(a4),d5	; bit 6: the PPU draws the screen now
+		andi.w	#$18,d5			; (its lines 0-239, rendering on: as
+		beq.s	.status			; the frame's line count has it)
+		move.w	sr,-(sp)
+		move.w	#$2700,sr
+		move.l	d5,-(sp)
+		jsr	ppuLine
+		cmpi.w	#240,d5			; (unsigned: VBlank's are below 0)
+		movem.l	(sp)+,d5		; (flags kept)
+		bcc.s	.vblank
+		ori.b	#$40,d7
+.vblank:
+		move.w	(sp)+,sr
+.status:
+		rts
+.not_status:
+		cmpi.b	#$05,d4
+		bcs.w	rdAPU_OpenBus
+		cmpi.b	#$06,d4
+		bhi.w	rdAPU_OpenBus
+		moveq	#0,d5
+		move.b	mmc5Mul(a4),d5
+		moveq	#0,d6
+		move.b	mmc5Mul+1(a4),d6
+		mulu	d6,d5
+		cmpi.b	#$05,d4
+		beq.s	.low
+		lsr.w	#8,d5
+.low:
+		move.b	d5,d7
+		rts
+.exram:
+		move.w	d6,d5
+		lsl.w	#8,d5
+		move.b	d4,d5
+		andi.w	#$3FF,d5
+		lea	(RAM_Fami_ExRam).l,a5
+		move.b	(a5,d5.w),d7
+		rts
+		endif
+
 ; --------------------------------------------------------
 ; Mapper $04, MMC3. Its registers go by address bits 14-13 and 0:
 ; $8000 bank select (bits 2-0: the register $8001 sets, bit 6: PRG
@@ -956,6 +1196,10 @@ mmc3Pair:
 ; ----------------------------------------------------------------
 
 wrTo_APU:
+		if MMC5
+		cmpi.b	#$50,d6			; MMC5's registers and ExRAM
+		bcc.w	mmc5Write
+		endif
 		cmpi.b	#$1F,d4
 		bhi.s	APU_Null
 		move.w	d4,d5			; register, for apuStore

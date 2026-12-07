@@ -20,12 +20,13 @@ PALETTE		equ 0			; 1: the NES palette of out/palette.asm (build.sh --palette)
 		include	"system/md/const.asm"	; RAM / Variables are here
 		include	"system/md/map.asm"	; Genesis hardware map
 		include	"out/nes_info.asm"	; the NES ROM's mapper and PRG size (tools/nesinfo.py)
-PRG_BANKED	equ (NES_MAPPER=1)||(NES_MAPPER=2)||(NES_MAPPER=4)||(NES_MAPPER=40)||(NES_MAPPER=71)	; PRG-ROM in 16 KB banks: PRG_IMAGES
+MMC5		equ NES_MAPPER=5	; MMC5 (Castlevania III): PRG mode 2 in PRG_FRAMES, CHR's 1 KB banks for sprites and BG apart (mmc5Write)
+PRG_BANKED	equ (NES_MAPPER=1)||(NES_MAPPER=2)||(NES_MAPPER=4)||MMC5||(NES_MAPPER=40)||(NES_MAPPER=71)	; PRG-ROM in 16 KB banks: PRG_IMAGES
 CODE_6000	equ NES_MAPPER=40		; mapper 40: PRG-ROM at $6000-$7FFF, with code (RAM_Fami_WRAM, pcGo, pcOf)
-CHR_BANKED	equ ((NES_MAPPER=1)||(NES_MAPPER=4))&&(NES_CHR8<>0)	; CHR-ROM in banks: MD tiles made with the ROM (CHR_MD, chrUpdate)
+CHR_BANKED	equ ((NES_MAPPER=1)||(NES_MAPPER=4)||MMC5)&&(NES_CHR8<>0)	; CHR-ROM in banks: MD tiles made with the ROM (CHR_MD, chrUpdate)
 MMC1_32K	equ (NES_MAPPER=1)&&(NES_MMC1_32K<>0)	; MMC1 in its PRG modes 0-1: PRG_IMAGES are its 32 KB banks
-PRG_8K		equ (NES_MAPPER=4)&&((NES_MMC3_PRG1<>0)||(NES_MMC3_PRG8<>0))	; MMC3, R6's and R7's 8 KB banks apart: PRG_FRAMES
-		if NES_MMC3_PRG1<>0
+PRG_8K		equ ((NES_MAPPER=4)&&((NES_MMC3_PRG1<>0)||(NES_MMC3_PRG8<>0)))||MMC5	; MMC3, R6's and R7's 8 KB banks apart: PRG_FRAMES
+		if (NES_MMC3_PRG1<>0)||MMC5
 PRG_R6		equ $C000		; where R6's bank is: PRG mode 1 (R7's at $A000, the last two at $8000 and $E000),
 		else
 PRG_R6		equ $8000		; or mode 0 (R7's at $A000, the last two at $C000 and $E000)
@@ -195,7 +196,7 @@ vdpSprWords2	ds.w 1			; offsets from vdpSprData: 0 or sprTable2
 sprWrite	ds.w 1			; the table this game frame's OAM DMA goes to
 sprLatest	ds.w 1			; the table with the newest sprites
 sprDone		ds.w 1			; the previous game frame's
-		if MMC3_IRQ=0
+		if (MMC3_IRQ=0)&&(MMC5=0)
 sprMode		ds.w 1			; the sprite size and table the list at sprWrite was made
 					; for (APU_OAMDMA: ppuSprWide, else $40 for table 1; sprRemode)
 sprOam		ds.w 1			; and its OAM in NES RAM (offset from a2)
@@ -349,6 +350,38 @@ m40Split	ds.w 1			; 1: its handler is yet to write $2000 or $2005 (m40SplitLine)
 m40InIrq	ds.w 1			; 1: in its handler (mos_RTI, rcRti: its RTI isn't the NMI handler's)
 m40Taking	ds.w 1			; 1: rcNmiDue takes it (not an NMI)
 		finish
+		endif
+
+; MMC5 (Castlevania III): its registers as the game set them, its 1 KB
+; of extra RAM (ExRAM), and the pages of the nametables, in RAM the
+; MMC3's CHR cache leaves (RAM_Fami_ChrCache ends at $FFFF6800)
+		if MMC5
+RAM_Fami_Mmc5	equ $FFFF6800
+RAM_Fami_ExRam	equ RAM_Fami_Mmc5+$400		; 1 KB ($5C00-$5FFF)
+		if RAM_Fami_ChrCache+32*512>RAM_Fami_Mmc5
+		error "RAM_Fami_Mmc5 is in RAM_Fami_ChrCache"
+		endif
+		struct RAM_Fami_Mmc5-RAM_Fami_Emu
+mmc5PrgMode	ds.w 1			; $5100: PRG mode (2: 16 KB at $8000, 8 KB at $C000)
+mmc5ChrMode	ds.w 1			; $5101: CHR mode (3: 1 KB banks)
+mmc5ExMode	ds.w 1			; $5104: what ExRAM is for (0: a nametable)
+mmc5NtMap	ds.w 1			; $5105: the nametables' pages, 2 bits each
+mmc5FillTile	ds.w 1			; $5106, $5107: fill mode's tile and attribute
+mmc5FillAttr	ds.w 1
+mmc5IrqLine	ds.w 1			; $5203: the IRQ's line
+mmc5IrqOn	ds.w 1			; $5204 bit 7: it's on
+mmc5IrqPend	ds.w 1			; and bit 7 of a $5204 read: it came
+mmc5Mul		ds.b 2			; $5205, $5206: the multiplier's operands
+mmc5ChrRegs	ds.b 12			; $5120-$512B: sprites' 1 KB banks, then the BG's
+chrDest		ds.w 1			; chrUpdate: 0 both tile sets, 1 the sprites', -1 the BG's
+chrBgSlotPtr	ds.l 4			; the CHR-ROM data each 1 KB of the BG set shows (chrDest -1)
+sprMode		ds.w 1			; as without MMC3_IRQ (no room among those)
+sprOam		ds.w 1
+mmc5VarsEnd	equ *
+		finish
+		if mmc5VarsEnd>RAM_Fami_Mmc5-RAM_Fami_Emu+$400
+		error "MMC5's variables run into its ExRAM"
+		endif
 		endif
 sprTable2	equ vdpSprData2-vdpSprData
 
@@ -898,6 +931,10 @@ Fami_LoadRom:
 		endif
 		cmpi.b	#71,d1
 		beq.s	.mapper_ok
+		if MMC5
+		cmpi.b	#5,d1
+		beq.s	.mapper_ok
+		endif
 		lea	(errStrMapper).l,a0
 		jmp	(MD_ShowError).l
 .mapper_ok:
@@ -968,6 +1005,15 @@ Fami_LoadRom:
 		move.w	#$FFFF,splitBlank(a3)
 		move.l	#$FFFFFFFF,splitBank(a3)
 		move.l	#$FFFFFFFF,splitBank+4(a3)
+		endif
+		if MMC5
+		lea	(RAM_Fami_Mmc5).l,a5	; MMC5's registers and ExRAM: 0
+		move.w	#$800/4-1,d7
+.mmc5_clr:
+		clr.l	(a5)+
+		dbf	d7,.mmc5_clr
+		move.w	#3,mmc5PrgMode(a3)	; (at power on)
+		move.w	#3,mmc5ChrMode(a3)
 		endif
 		move.w	#1,cpuWram(a3)
 		lea	(RAM_Fami_WRAM).l,a5	; and PRG RAM, cleared
@@ -1044,6 +1090,15 @@ Fami_LoadRom:
 		move.l	d7,(a5)+
 		addi.l	#$400,d7
 		dbf	d1,.chr_slots
+		if MMC5
+		lea	chrBgSlotPtr(a3),a5	; (MMC5: and the BG set: the first
+		move.l	a4,d7			; 4 KB, as Nemul_LoadChr makes it)
+		moveq	#4-1,d1
+.bg_slots:
+		move.l	d7,(a5)+
+		addi.l	#$400,d7
+		dbf	d1,.bg_slots
+		endif
 		endif
 		lea	(RAM_Fami_PPU).l,a5
 		move.l	#$7FF,d7
@@ -1612,7 +1667,10 @@ ROM_FILE:	binclude "out/nes_rom.bin"	; copied here by build.sh
 PRG_FRAMES:
 prgImage	set 0
 		rept NES_PRG16*2
-		if PRG_R6=$C000
+		if MMC5			; (MMC5, PRG mode 2: the 16 KB bank at
+		binclude "out/nes_rom.bin",$10+(prgImage&$FE)*$2000,$4000	; $8000 that has this
+		binclude "out/nes_rom.bin",$10+prgImage*$2000,$2000		; 8 KB, and this one at
+		elseif PRG_R6=$C000	; $C000: mmc5Write)
 		binclude "out/nes_rom.bin",$10+(NES_PRG16*2-2)*$2000,$2000
 		binclude "out/nes_rom.bin",$10+prgImage*$2000,$2000
 		binclude "out/nes_rom.bin",$10+prgImage*$2000,$2000
