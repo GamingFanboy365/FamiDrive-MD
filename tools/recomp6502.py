@@ -256,15 +256,37 @@ class Prg:
 			# Mapper 40 (Super Mario Bros. 2's cartridge conversion): one
 			# unit, of the fixed 8 KB banks, 6 at $6000 (code, as ROM:
 			# RAM_Fami_WRAM has a copy), 4 at $8000, 5 at $A000 and 7 at
-			# $E000. The bank at $C000 switches (PRG_IMAGES): its code
-			# isn't translated, its bytes are read as the bank there's
+			# $E000. The bank at $C000 switches (PRG_IMAGES; the game
+			# picks banks 0-3 there): the code in it where all four have
+			# the same bytes (runs of 32 or more: its sound code, at
+			# $D2A0-$DFFF, and more) is this unit's too, as theirs. The
+			# rest of it is each bank's own: unit ('B', n) is bank n's,
+			# its code dispatched by the bank there (rcBankTables), and
+			# it sees the fixed banks too.
 			self.prg8 = self.prg32 = self.irq = False
 			self.r6, self.nmi_tail = 0x8000, 0
-			self.banks, self.banks8, self.unit = len(prg) // 0x4000, len(prg) // 0x2000, None
+			self.banks, self.banks8, self.unit = len(prg) // 0x4000, len(prg) // 0x2000, unit
 			bank = lambda n: prg[n * 0x2000:(n + 1) * 0x2000]
-			self.data = bank(6) + bank(4) + bank(5) + bytes(0x2000) + bank(7)	# ($6000-$FFFF)
+			cs = [bank(n) for n in range(4)]
+			self.data = bank(6) + bank(4) + bank(5) + cs[unit[1] if unit else 0] + bank(7)	# ($6000-$FFFF)
 			self.fixed, self.lo, self.hi, self.mask = None, 0x6000, 0xFFFF, None
-			self.regions, self.slot, self.peers = [(0x6000, 0xBFFF), (0xE000, 0xFFFF)], 'F', []
+			shared, k = [], 0
+			while k < 0x2000:
+				e = k
+				while e < 0x2000 and all(c[e] == cs[0][e] for c in cs):
+					e += 1
+				if e - k >= 32:
+					shared.append((0xC000 + k, 0xC000 + e - 1))
+				k = e + 1
+			self.peers = []
+			if unit is None:
+				self.regions, self.slot = [(0x6000, 0xBFFF)] + shared + [(0xE000, 0xFFFF)], 'F'
+			else:
+				self.regions, self.slot, lo = [], 'B', 0xC000
+				for a, b in shared + [(0xE000, 0xE000)]:
+					if a > lo:
+						self.regions.append((lo, a - 1))
+					lo = b + 1
 			return
 		self.prg8 = self.mapper == 4 and (mmc3_mode1(prg) or mmc3_apart(prg))
 		self.r6 = 0xC000 if self.mapper == 4 and mmc3_mode1(prg) else 0x8000
@@ -314,7 +336,7 @@ class Prg:
 		if self.prg32:
 			return 'B'
 		if self.m40:
-			return 'F' if self.has(a) else 'B'
+			return self.slot if self.has(a) else 'BF'[self.slot == 'B']
 		if self.prg8:
 			if 0xA000 <= a < 0xC000:
 				return 'A'
@@ -323,8 +345,8 @@ class Prg:
 
 	def byte(self, a):
 		"""The byte at a, if this unit can know it."""
-		if self.m40:
-			return self.data[a - 0x6000] if self.has(a) else None
+		if self.m40:			# (a bank's unit: the fixed banks' bytes too)
+			return self.data[a - 0x6000] if self.has(a) or (self.unit and 0x6000 <= a <= 0xFFFF) else None
 		if a < 0x8000:
 			return None
 		if self.prg32:
@@ -2225,6 +2247,17 @@ class Gen:
 				       'move.w %s,d4' % ro, 'move.w #1284,d5', 'move.w #-1280,d6', 'jsr rcDelay')
 			self.e('clr.b %s' % ri, 'clr.b %s' % ro)
 			self.save_nz()
+		elif i.pc in self.delays_pp:
+			# PHA, PLA, DEX (or DEY) and BNE back: as a delay loop, its
+			# byte pushed and pulled left on the stack, as the 6502 leaves it
+			d = self.delays_pp[i.pc]
+			r = 'd1' if d.m[2] == 'X' else 'd2'
+			if self.fast and self.fast.get('off', {}).get(r):
+				raise Unroll
+			self.e('swap d3', 'move.b d0,(a2,d3.w)', 'swap d3',
+			       'move.w %s,d4' % r, 'moveq #12,d5', 'moveq #-1,d6', 'jsr rcDelay', 'clr.b %s' % r)
+			if self.insns[i.pc + 3].live_out & (N | Z):	# (after the BNE)
+				self.save_nz()
 		elif i.pc in self.delays:
 			# a delay loop (to time a raster effect): its NES time moves
 			# the frame's clock on, and it takes none here
@@ -3947,6 +3980,21 @@ class Gen:
 				self.delays2[i.pc] = ('B', i.arg or 256)
 			self.delay_skip |= {i.pc + 2, i.pc + 5}
 			b.decided, b.succ = 'not', [b.pc + 2]
+		# and PHA, PLA, DEX or DEY, then BNE back to the PHA (Super Mario
+		# Bros. 2 (Japan)'s IRQ handler): 12 cycles a turn, A left on the
+		# stack's next byte
+		self.delays_pp = {}
+		for i in self.insns.values():
+			p, d, b = (self.insns.get(i.pc + k) for k in (1, 2, 3))
+			if i.m != 'PHA' or p is None or p.m != 'PLA' or d is None or d.m not in ('DEX', 'DEY') or \
+			   b is None or b.m != 'BNE' or b.arg != i.pc or b.decided is not None:
+				continue
+			inside = {i.pc + 1, i.pc + 2, i.pc + 3}
+			if any(ext.get(t, set()) - {b.pc} for t in inside) or inside & (set(self.entries) | set(self.tables)):
+				continue	# entered partway from elsewhere
+			self.delays_pp[i.pc] = d
+			self.delay_skip |= {i.pc + 1, i.pc + 2}
+			b.decided, b.succ = 'not', [b.pc + 2]
 		self.out.append('rcCode:')
 		self.prologued = set()
 		self.xc = False
@@ -4063,11 +4111,12 @@ class Gen:
 				self.emit_routine(f, 'X')
 		# dispatch table: PRG offset -> code, and before it, rcSafe's
 		# address, less its first byte's index (see below)
-		size = len(self.prg.data)
+		size = len(self.prg.data) if not (self.prg.m40 and self.prg.unit) else 0x2000
 		addrs = [a for lo, hi in self.prg.regions for a in range(lo, hi + 1)] if self.prg.banked else \
-			[0x10000 - size + o for o in range(size)]	# (MMC3 prg8's fixed code, in its regions)
+			[0x10000 - size + o for o in range(size)] if not (self.prg.m40 and self.prg.unit) else \
+			list(range(0xC000, 0xE000))	# (MMC3 prg8's fixed code, in its regions; mapper 40's banks: $C000-$DFFF)
 		safe_bit = (lambda a: a & 0x3FFF) if self.prg.banked and not self.prg.prg32 else \
-			(lambda a: a - 0x6000) if self.prg.m40 else (lambda a: a & self.prg.mask)
+			(lambda a: a - (0xC000 if self.prg.unit else 0x6000)) if self.prg.m40 else (lambda a: a & self.prg.mask)
 		first = min(safe_bit(a) for a in addrs) & ~7
 		self.out += ['', '\t\talign 4', '\t\tdc.l rcSafe-$%X' % (first >> 3), 'rcTable:']
 		for off in range(0, size, 8):
@@ -4560,6 +4609,63 @@ def prg8_units(rom, extra):
 	return out, units
 
 
+def m40_units(rom, fixed, extra):
+	"""Mapper 40: the fixed banks' code (with the code all the banks at
+	$C000 share), and each of those banks' own at $C000 (unit ('B', n))
+	from where other code goes there, as for banks at $8000 (main).
+	Returns the output and the units."""
+	banks = [Prg(rom, ('B', n)) for n in range(4)]
+	fixed.peers = banks
+	for b in banks:
+		b.peers = [fixed]
+
+	def goes(u, own):		# where u's code goes outside its own
+		ts = {a for a in u['tables'] if not own(a)}
+		for i in u['insns'].values():
+			ts |= {t for t in i.succ if t is not None and not own(t)}
+			if i.m == 'JSR' and not i.table and i.arg >= CODE_LO and not own(i.arg):
+				ts.add(i.arg)
+		return ts
+	back = set()
+	while True:
+		uf = analyze(fixed, extra, sorted(back))
+		into = {a for a in goes(uf, fixed.has) if 0xC000 <= a < 0xE000}
+		ubs = [analyze(b, [], sorted(a for a in into if b.has(a) and code_at(b, a)), uf['insns']) for b in banks]
+		more = set().union(*({a for a in goes(ub, b.has) if fixed.has(a)} for b, ub in zip(banks, ubs))) - back
+		if not more:
+			break
+		back |= more
+	for b, ub in zip(banks, ubs):	# (its code goes on in the bank there, wherever it is)
+		for i in ub['insns'].values():
+			if mapper_write(i) and i.arg + (0 if i.mode == 'abs' else 255) >= 0xE000:
+				print('recomp6502: $%04X in bank %d at $C000 may switch it' % (i.pc, b.unit[1]), file=sys.stderr)
+	# flags live where one unit's code goes to another's (main)
+	us, ents = [uf] + ubs, [back] + [ub['entries'] for ub in ubs]
+	facts = [(None, None, None) for _ in us]
+	for _ in range(10):
+		lives = [unit_liveness(u, e, f) for u, e, f in zip(us, ents, facts)]
+		new = list(zip(*cross_flags(us, lives)))
+		if new == facts:
+			break
+		facts = new
+	NEST[0] = nest_ok(fixed, uf)
+	g = generate(fixed, uf, back, (), facts[0])
+	out, units = list(g.out), [(uf, g)]
+	for n, (b, ub) in enumerate(zip(banks, ubs)):
+		ext_calls = {}		# (the fixed code is always there to return to)
+		for i in uf['insns'].values():
+			if i.m == 'JSR' and not i.table and i.arg in ub['insns'] and i.pc + 3 in uf['insns']:
+				ext_calls.setdefault(i.arg, set()).add(i.pc)
+		gb = generate(b, ub, ub['entries'], uf['insns'], facts[n + 1], (), None, ext_calls)
+		out += [''] + prefixed(gb.out, 'B%d_' % n)
+		units.append((ub, gb))
+	# each bank's code at $C000, by the bank there (rcDispatch: rcCurTable,
+	# set by prgSwitch; 4-7 have none)
+	out += ['', '\t\talign 4', 'rcBankTables:'] + ['\t\tdc.l B%d_rcTable' % n for n in range(4)] + \
+	       ['\t\tdc.l rcNoTable'] * 4 + ['rcNoTable:', '\t\trept $2000/8', '\t\tdc.l 0,0,0,0,0,0,0,0', '\t\tendm']
+	return out, units
+
+
 def main():
 	args = sys.argv[1:]
 	extra = []
@@ -4584,7 +4690,9 @@ def main():
 				extra.append(min(v))
 	if prg.nmi_tail:		# (the work an NMI handler goes on to after its RTI)
 		extra.append(prg.nmi_tail)
-	if not prg.banked:
+	if prg.m40:
+		out, units = m40_units(rom, prg, extra)
+	elif not prg.banked:
 		u = analyze(prg, extra)
 		NEST[0] = nest_ok(prg, u)
 		g = generate(prg, u)

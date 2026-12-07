@@ -55,7 +55,13 @@ rcStart:
 		bra.w	rcPrgSlot
 .go:
 		elseif CODE_6000
-		movea.l	a1,a0			; (mapper 40: one table for $6000-$FFFF)
+		move.l	a1,d4			; (mapper 40: one table for $6000-$FFFF,
+		subi.l	#PRG_IMAGES,d4		; and the bank at $C000's own)
+		lsr.l	#8,d4			; image / $8000 * 4
+		lsr.l	#5,d4
+		lea	(rcBankTables).l,a5
+		move.l	(a5,d4.w),rcCurTable(a4)
+		movea.l	a1,a0
 		adda.l	#$8000,a0
 		elseif PRG_BANKED
 		move.l	a1,d4			; the code of the bank at $8000
@@ -136,13 +142,24 @@ rcDispatch:
 		bra.s	rcInterp
 		elseif CODE_6000
 		moveq	#0,d5			; mapper 40: code at $6000-$FFFF, in
-		move.w	d4,d5			; one table (the bank at $C000's is
-		cmpi.w	#$6000,d5		; interpreted)
-		bcs.s	.ram
+		move.w	d4,d5			; one table, and the bank at $C000's
+		cmpi.w	#$6000,d5		; own at $C000-$DFFF in its table
+		bcs.s	.ram			; (rcCurTable)
 		subi.w	#$6000,d5
 		lsl.l	#2,d5
 		lea	(rcTable).l,a5
 		move.l	(a5,d5.l),d5
+		beq.s	.bank
+		movea.l	d5,a5
+		jmp	(a5)
+.bank:
+		move.w	d4,d5
+		subi.w	#$C000,d5
+		cmpi.w	#$2000,d5
+		bcc.s	.interpret
+		lsl.w	#2,d5
+		movea.l	rcCurTable(a4),a5
+		move.l	(a5,d5.w),d5
 		beq.s	.interpret
 		movea.l	d5,a5
 		jmp	(a5)
@@ -254,26 +271,49 @@ rcInterpStep:					; and returns: emuNext)
 		if CODE_6000
 		jsr	(pcOf).l		; 6502 address of the next instruction
 		cmpi.w	#$6000,d4		; (mapper 40: PRG-ROM at $6000 too)
-		bcs.s	.in_ram
+		bcs.w	.in_ram
+		tst.w	FamiMdVint(a4)
+		bne.w	.vblank
 		else
 		move.l	a0,d4			; 6502 address of the next instruction
 		sub.l	a1,d4
 		cmpi.l	#$8000,d4
 		bcc.s	.in_ram
 		ori.w	#$8000,d4
-		endif
 		tst.w	FamiMdVint(a4)
 		bne.s	.vblank
+		endif
 		move.l	d4,d5			; translated?
 		if MMC1_32K
 		movea.l	rcCurTable(a4),a5	; (MMC1, 32 KB: all of it the bank's)
 		andi.l	#$7FFF,d5
 		lsl.l	#2,d5
 		elseif CODE_6000
-		andi.l	#$FFFF,d5		; ($6000-$FFFF: one table)
-		subi.l	#$6000,d5
+		andi.l	#$FFFF,d5		; ($6000-$FFFF: one table, and the
+		subi.l	#$6000,d5		; bank at $C000's for its own code)
 		lsl.l	#2,d5
 		lea	(rcTable).l,a5
+		move.l	(a5,d5.l),d6
+		bne.s	.m40_found
+		subi.l	#($C000-$6000)*4,d5
+		cmpi.l	#$2000*4,d5
+		bcc.s	.step
+		movea.l	rcCurTable(a4),a5
+		move.l	(a5,d5.l),d6
+		beq.s	.step
+		movea.l	-4(a5),a5
+		move.w	d4,d5
+		subi.w	#$C000,d5
+		bra.s	.m40_safe
+.m40_found:
+		movea.l	-4(a5),a5
+		move.w	d4,d5
+		subi.w	#$6000,d5
+.m40_safe:
+		lsr.w	#3,d5
+		btst	d4,(a5,d5.w)
+		bne.s	.translated
+		bra.s	.step
 		elseif PRG_BANKED
 		lea	(rcTable).l,a5		; $C000-$FFFF: the fixed bank's code
 		btst	#14,d5

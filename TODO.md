@@ -153,11 +153,6 @@ finished in #1 to #6.
   effects (its handlers 30 and 31, a line-by-line wave at `$A501`); stages
   other than 1-01 and its opening aren't checked yet; other PRG and CHR
   modes; its sound.
-- [ ] **Mapper 40: the bank at `$C000`'s code.** `tools/recomp6502.py`
-  translates the fixed banks' code (`$6000`-`$BFFF` and `$E000`-`$FFFF`, one
-  `rcTable` from `$6000`), but the switched bank's at `$C000`-`$DFFF` is
-  interpreted: about 3% of Super Mario Bros. 2's time in World 1-1. Other
-  worlds may switch there more (only World 1-1 was tried).
 - [ ] **Mapper 71's one-screen mirroring.** The BF9097 board's `$9000`-`$9FFF`
   register (Fire Hawk) is ignored (`mapper71Write`): the planes only show
   horizontal or vertical mirroring (`ppuSetMirror`).

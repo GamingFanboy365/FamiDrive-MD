@@ -196,10 +196,12 @@ handheld's differences.
   used to show the wrong nametable's rows, and about half the picture scrolled as Mega Man
   moved. After Mega Man dies the stage shows white for a few seconds, where a NES fades to
   black (TODO.md)
-- Super Mario Bros. 2 (Japan), the cartridge conversion (mapper 40), plays recompiled, at about
-  45-60 game frames per second in World 1-1, the only part tried; its RAM goes as Nestopia's
-  with the same input. Its status bar stays still, split on the line a NES splits it (32; 33
-  in some frames recompiled). Interpreted, it runs at 6-8
+- Super Mario Bros. 2 (Japan), the cartridge conversion (mapper 40), plays recompiled, at 60
+  game frames per second in World 1-1 and World 5-1 (reached by setting the world number at the
+  start), with dips to 56-58 for a second as a level starts (it draws its first screen) and in
+  5-1's busiest parts; its RAM goes as Nestopia's with the same input. Its status bar stays
+  still, split on the line a NES splits it (32; 33 in some frames recompiled). Interpreted, it
+  runs at 6-8
 - Castlevania II: Simon's Quest (MMC1) plays recompiled, at about 50-60 game frames per second
   in its first town, the only part tried. Its top 7 lines showed the other nametable
 - Tiny Toon Adventures (MMC3) plays recompiled, at about 60 game frames per second in its first

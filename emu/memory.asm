@@ -1133,7 +1133,7 @@ prgSwitch:
 		addi.l	#PRG_IMAGES,d6
 		cmpa.l	d6,a1			; there already (games often pick
 		beq.s	.done			; the bank they're in)
-		if RECOMP&&(CODE_6000=0)
+		if RECOMP
 		lsl.w	#2,d5			; the bank's code (emu/recomp.asm)
 		lea	(rcBankTables).l,a5
 		move.l	(a5,d5.w),rcCurTable(a4)
