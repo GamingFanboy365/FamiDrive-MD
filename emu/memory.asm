@@ -617,9 +617,9 @@ mmc5Write:
 		cmpi.b	#$5C,d6
 		bcc.s	.exram
 		cmpi.b	#$51,d6
-		beq.s	.r51
+		beq.w	.r51
 		cmpi.b	#$52,d6
-		beq.s	.r52
+		beq.w	.r52
 		emuNext
 .exram:
 		move.w	d6,d5
@@ -628,18 +628,36 @@ mmc5Write:
 		andi.w	#$3FF,d5
 		lea	(RAM_Fami_ExRam).l,a5
 		move.b	d7,(a5,d5.w)
+		movem.l	d0-d1,-(sp)		; and onto the cells that show it
+		moveq	#2,d0
+		move.w	d5,d1
+		jsr	mmc5ShowByte
+		movem.l	(sp)+,d0-d1
 		emuNext
 .r52:
 		cmpi.b	#$03,d4
 		bne.s	.not_line
 		move.b	d7,mmc5IrqLine+1(a4)
-		emuNext
+		bra.s	.arm
 .not_line:
 		cmpi.b	#$04,d4
 		bne.s	.not_irq
 		andi.w	#$80,d7
 		move.w	d7,mmc5IrqOn(a4)
 		moveq	#0,d7
+.arm:
+		move.w	mmc5IrqOn(a4),mmc5IrqArm(a4)	; (it comes at its line: mmc5IrqCheck,
+		tst.w	mmc5InIrq(a4)			; its lines from here, but for the next
+		bne.s	.armed				; one's, set in its handler)
+		move.w	sr,-(sp)
+		move.w	#$2700,sr
+		bsr.w	ppuClock
+		move.w	(sp)+,sr
+		move.w	d5,mmc5ArmClock(a4)
+.armed:
+		if RECOMP=0
+		move.l	#emuLoop,(RAM_EmuLoop+2).l
+		endif
 		emuNext
 .not_irq:
 		cmpi.b	#$05,d4
@@ -679,19 +697,20 @@ mmc5Write:
 .not_ex_mode:
 		cmpi.b	#$05,d4
 		bne.s	.not_nt
-		move.w	d5,mmc5NtMap(a4)
-		bsr.w	mmc5NtSet
+		move.w	d5,mmc5NtMap(a4)	; (on screen as the frame ends: mmc5Commit)
 		emuNext
 .not_nt:
 		cmpi.b	#$06,d4
 		bne.s	.not_fill
 		move.w	d5,mmc5FillTile(a4)
+		move.w	#$FFFF,mmc5ShowBot(a4)	; (drawn again: mmc5Commit)
 		emuNext
 .not_fill:
 		cmpi.b	#$07,d4
 		bne.s	.done
 		andi.w	#3,d5
 		move.w	d5,mmc5FillAttr(a4)
+		move.w	#$FFFF,mmc5ShowBot(a4)
 .done:
 		emuNext
 
@@ -731,58 +750,17 @@ mmc5WrPrg:
 
 ; $5120-$512B: CHR banks of 1 KB (mode 3): the sprites' tile set from
 ; $5120-$5127 ($0000-$1FFF), the BG's from $5128-$512B ($0000-$0FFF,
-; whichever table $2000 picks), apart (chrUpdate, chrDest)
+; whichever table $2000 picks), apart (mmc5Commit, chrDest)
 mmc5WrChr:
 		cmpi.b	#$2C,d4
 		bcc.s	.done
 		moveq	#0,d5
 		move.b	d4,d5
 		subi.w	#$20,d5
-		lea	mmc5ChrRegs(a4),a5
-		cmp.b	(a5,d5.w),d7		; (games set them again and again)
-		beq.s	.done
-		move.b	d7,(a5,d5.w)
-		tst.w	ppuChrRam(a4)
-		bne.s	.done
-		movem.l	d0/a0,-(sp)
-		moveq	#0,d0
-		move.b	d7,d0
-		andi.w	#chrBankMask,d0
-		lsl.l	#8,d0			; * 1 KB
-		lsl.l	#2,d0
-		movea.l	emuChrRom(a4),a0
-		adda.l	d0,a0
-		move.w	#1,chrDest(a4)		; the sprites'
-		cmpi.w	#8,d5
-		bcs.s	.place
-		subq.w	#8,d5
-		move.w	#-1,chrDest(a4)		; the BG's
-.place:
-		move.w	d5,d4			; * 1 KB: where
-		lsl.w	#8,d4
-		lsl.w	#2,d4
-		move.w	#$400,d6
-		bsr.w	chrUpdate
-		clr.w	chrDest(a4)
-		movem.l	(sp)+,d0/a0
+		lea	mmc5ChrRegs(a4),a5	; (on screen as the frame ends:
+		move.b	d7,(a5,d5.w)		; mmc5Commit)
 .done:
 		emuNext
-
-; $5105: the nametables' pages, 2 bits each (0, 1: the PPU's 2 KB of
-; nametable RAM; 2: ExRAM; 3: fill mode). For now as horizontal or
-; vertical mirroring: vertical where the first two differ.
-mmc5NtSet:
-		move.w	d7,-(sp)
-		move.w	mmc5NtMap(a4),d7
-		move.w	d7,d5
-		lsr.w	#2,d5
-		eor.w	d5,d7
-		andi.w	#3,d7
-		sne	d7
-		andi.w	#1,d7
-		jsr	ppuSetMirror
-		move.w	(sp)+,d7
-		rts
 
 ; Reads: $5204 the IRQ's status (bit 7: it came, cleared by the read),
 ; $5205, $5206 the product, $5C00-$5FFF ExRAM. Else open bus.

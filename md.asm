@@ -377,6 +377,19 @@ chrDest		ds.w 1			; chrUpdate: 0 both tile sets, 1 the sprites', -1 the BG's
 chrBgSlotPtr	ds.l 4			; the CHR-ROM data each 1 KB of the BG set shows (chrDest -1)
 sprMode		ds.w 1			; as without MMC3_IRQ (no room among those)
 sprOam		ds.w 1
+mmc5IrqArm	ds.w 1			; 1: its IRQ is to come this frame, at mmc5IrqLine (mmc5IrqCheck)
+mmc5InIrq	ds.w 1			; 1: in its handler (mos_RTI: its RTI isn't the NMI handler's)
+mmc5Split	ds.w 1			; 1: its handler is yet to write $2000 or $2005 (mmc5SplitLine)
+mmc5ArmClock	ds.w 1			; ppuClock as the game turned it on, its lines counted from there
+mmc5ShownChr	ds.b 12			; the banks the sprites' and BG's tile sets show (mmc5Commit)
+mmc5ShownTop	ds.b 4			; and the BG set at tile $340
+mmc5TopChr	ds.b 4			; the BG's banks as the IRQ came this frame (mmc5IrqSnap)
+mmc5TopMap	ds.w 1			; and $5105
+mmc5IrqTook	ds.w 1			; and its line (0: it didn't come)
+mmc5ShowR	ds.w 1			; the screen: the IRQ's row (0: none),
+mmc5ShowTop	ds.w 1			; the pages above it,
+mmc5ShowBot	ds.w 1			; and from it on (mmc5Cell)
+chrTopSlotPtr	ds.l 4			; the CHR-ROM data each 1 KB of the BG set at tile $340 shows (chrDest -2)
 mmc5VarsEnd	equ *
 		finish
 		if mmc5VarsEnd>RAM_Fami_Mmc5-RAM_Fami_Emu+$400
@@ -1007,13 +1020,19 @@ Fami_LoadRom:
 		move.l	#$FFFFFFFF,splitBank+4(a3)
 		endif
 		if MMC5
-		lea	(RAM_Fami_Mmc5).l,a5	; MMC5's registers and ExRAM: 0
-		move.w	#$800/4-1,d7
+		lea	(RAM_Fami_Mmc5).l,a5	; MMC5's registers, ExRAM and the
+		move.w	#$1000/4-1,d7		; nametable pages: 0
 .mmc5_clr:
 		clr.l	(a5)+
 		dbf	d7,.mmc5_clr
 		move.w	#3,mmc5PrgMode(a3)	; (at power on)
 		move.w	#3,mmc5ChrMode(a3)
+		move.l	#$00010203,mmc5ShownChr(a3)	; the tile sets as Nemul_LoadChr
+		move.l	#$04050607,mmc5ShownChr+4(a3)	; makes them: the first 8 KB, the
+		move.l	#$00010203,mmc5ShownChr+8(a3)	; BG's its first 4 KB; the set at
+		move.l	#$FFFFFFFF,mmc5ShownTop(a3)	; tile $340, nothing yet
+		move.w	#$FFFF,mmc5ShowTop(a3)		; (the planes drawn at the first
+		move.w	#$FFFF,mmc5ShowBot(a3)		; NMI: mmc5Commit)
 		endif
 		move.w	#1,cpuWram(a3)
 		lea	(RAM_Fami_WRAM).l,a5	; and PRG RAM, cleared
@@ -1469,6 +1488,10 @@ emuLoop:
 		tst.w	m40IrqOn(a4)		; mapper 40's IRQ counter runs
 		bne.w	m40IrqCheck
 		endif
+		if MMC5
+		tst.w	mmc5IrqArm(a4)		; MMC5's IRQ is yet to come
+		bne.w	mmc5IrqCheck
+		endif
 emuVint:
 		clr.w	d4
 		move.b	(a0)+,d4
@@ -1491,6 +1514,20 @@ doVint:
 		move.l	#emuLoop,(RAM_EmuLoop+2).l
 .no_m40:
 		endif
+		if MMC5
+		tst.w	mmc5IrqOn(a4)			; (MMC5's IRQ: each frame while it's
+		beq.s	.no_mmc5			; on, at its line, mmc5IrqCheck,
+		move.w	#1,mmc5IrqArm(a4)		; from line 0: VBlank's 21 on)
+		move.w	vNmi(a4),d5
+		addi.w	#21,d5
+		cmp.w	mdLines(a4),d5
+		bcs.s	.arm_clock
+		sub.w	mdLines(a4),d5
+.arm_clock:
+		move.w	d5,mmc5ArmClock(a4)
+		move.l	#emuLoop,(RAM_EmuLoop+2).l
+.no_mmc5:
+		endif
 		clr.b	(RAM_NmiVbls).w			; (MD_Vint: $2001)
 		if NMI_TAIL
 		tst.w	cpuFamiVint(a4)			; where the handler's RTI comes back
@@ -1510,6 +1547,9 @@ doVint:
 		endif
 		addq.w	#1,cpuFamiVint(a4)		; (how many NMI handlers deep)
 		bsr.w	ppuFrameStart
+		if MMC5
+		jsr	(mmc5Commit).l			; (the frame that ended, on screen)
+		endif
 
 		bsr	famiGetP		; Save PC and P (B clear)
 		move.b	d5,d7
@@ -1611,8 +1651,72 @@ m40IrqCheck:
 		bra.w	emuVint
 		endif
 
+		if MMC5
+; ------------------------------------------------
+; MMC5's scanline IRQ (from emuLoop, while it's to come this frame):
+; taken at its line ($5203) of the frame's line count (ppuLine), if
+; the I flag lets it in. $5204's bit 7 says it came. Its handler's
+; $2000 and $2005 writes are a split from that line, as after sprite
+; 0's hit (mmc5SplitLine); its RTI is its own (mmc5InIrq).
+mmc5IrqCheck:
+		tst.w	mmc5IrqOn(a4)
+		beq.w	.off
+		tst.w	cpuModeIntDis(a4)
+		bne.w	emuVint
+		move.w	sr,-(sp)		; its lines from where the game turned
+		move.w	#$2700,sr		; it on (mmc5ArmClock): there its VBlank
+		bsr.w	ppuClock		; work is done, here however long that
+		move.w	(sp)+,sr		; took (Castlevania III's, in its NMI
+		sub.w	mmc5ArmClock(a4),d5	; handler, sets the banks above the
+		bpl.s	.since			; IRQ's line after its CLI)
+		add.w	mdLines(a4),d5
+.since:
+		cmp.w	mmc5IrqLine(a4),d5
+		bcs.w	emuVint
+		clr.w	mmc5IrqArm(a4)
+		jsr	(mmc5IrqSnap).l		; (the frame above its line: mmc5Commit)
+		move.w	#$80,mmc5IrqPend(a4)
+		move.w	#1,mmc5InIrq(a4)
+		move.w	#2,ppuSp0State(a4)
+		move.w	hsCurN(a4),hsHitN(a4)
+		move.w	#1,mmc5Split(a4)
+		bsr	famiGetP		; push the PC and P (B clear), as doVint
+		move.b	d5,d7
+		andi.b	#$EF,d7
+		swap	d3
+		move.l	a0,d4
+		sub.l	a1,d4
+		move.b	d4,d5
+		lsr.w	#8,d4
+		or.b	#$80,d4
+		move.b	d4,(a2,d3.w)
+		subq.b	#1,d3
+		move.b	d5,(a2,d3.w)
+		subq.b	#1,d3
+		move.b	d7,(a2,d3.w)
+		subq.b	#1,d3
+		swap	d3
+		moveq	#0,d7
+		move.w	#1,cpuModeIntDis(a4)
+		movea.l	a1,a0			; and to the IRQ vector's address
+		move.w	#cpuIRQ,d6
+		adda.w	d6,a0
+		move.b	1(a0),d6
+		lsl.w	#8,d6
+		move.b	(a0),d6
+		and.w	#$7FFF,d6
+		bsr.w	prgPc
+		bra.w	emuVint
+.off:
+		clr.w	mmc5IrqArm(a4)
+		bra.w	emuVint
+		endif
+
 		include	"emu/memory.asm"	; CPU memory map
 		include	"emu/ppu.asm"		; PPU
+		if MMC5
+		include	"emu/mmc5.asm"		; MMC5's screen
+		endif
 		include	"emu/vlines.asm"	; lines a frame, and the V counter's
 		include	"emu/apu.asm"		; APU (sound)
 		if RECOMP

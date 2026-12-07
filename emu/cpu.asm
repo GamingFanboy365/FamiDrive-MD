@@ -2274,6 +2274,13 @@ mos_ROR_absx:
 ; ----------------------------------------------------------------
 
 mos_RTI:
+		if MMC5
+		tst.w	mmc5InIrq(a4)		; MMC5's IRQ handler's RTI (not the
+		beq.s	.not_mmc5		; NMI handler's)
+		clr.w	mmc5InIrq(a4)
+		bra.w	.nonint
+.not_mmc5:
+		endif
 		if CODE_6000
 		tst.w	m40InIrq(a4)		; mapper 40's IRQ handler's RTI (in the
 		beq.s	.not_m40		; NMI handler: not that one's)

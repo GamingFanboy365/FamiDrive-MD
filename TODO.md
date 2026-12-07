@@ -143,16 +143,16 @@ finished in #1 to #6.
   as a program of its own (`prg32`), and every RTS goes through
   `rcDispatch`: a game switches banks in a routine every bank has at the
   same place, and returns into the new bank's code.
-- [ ] **Mapper 5 (MMC5): Castlevania III, the rest.** It boots, shows its
-  title and name entry and plays stage 1-01 interpreted, at about 15 game
-  frames per second, its status bar at the top as on a NES (`mmc5Write`,
-  `mmc5Read`, `chrDest`: its PRG mode 2 in `PRG_FRAMES`, CHR mode 3 with the
-  sprites' and the BG's 1 KB banks apart). Still to do: its scanline IRQ
-  (`$5203`, `$5204`), whose handler switches the BG's and sprites' banks
-  below the status bar (without it the level shows the status bar's
-  tiles); the nametables' pages (`$5105`: ExRAM as a nametable and fill
-  mode, for its opening; now taken as horizontal or vertical mirroring,
-  `mmc5NtSet`); the recompiler; other PRG and CHR modes; its sound.
+- [ ] **Mapper 5 (MMC5): Castlevania III, the rest.** It plays stage 1-01
+  interpreted, at about 15 game frames per second, its status bar and level
+  as on a NES: its scanline IRQ (`mmc5IrqCheck`, timed from where the game
+  turns it on), the nametables' pages and ExRAM and fill mode as nametables
+  (`emu/mmc5.asm`: the rows above the IRQ's line drawn with the pages and BG
+  banks the frame had then, in a second BG tile set at tile $340). Still to
+  do: the recompiler (it refuses mapper 5); more IRQs a frame with other
+  effects (its handlers 30 and 31, a line-by-line wave at `$A501`); stages
+  other than 1-01 and its opening aren't checked yet; other PRG and CHR
+  modes; its sound.
 - [ ] **Mapper 40: the bank at `$C000`'s code.** `tools/recomp6502.py`
   translates the fixed banks' code (`$6000`-`$BFFF` and `$E000`-`$FFFF`, one
   `rcTable` from `$6000`), but the switched bank's at `$C000`-`$DFFF` is

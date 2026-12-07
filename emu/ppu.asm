@@ -31,6 +31,13 @@ wrPPU_Table:	dc.w wrPPU_Ctrl-wrPPU_Table ; $2000
 ; ----------------------------------------------------------------
 
 wrPPU_Ctrl:
+		if MMC5
+		tst.w	mmc5Split(a4)
+		beq.s	.no_mmc5
+		bsr.w	mmc5SplitLine
+		move.w	#1,mmc5Split(a4)	; (and its $2005 X too)
+.no_mmc5:
+		endif
 		if CODE_6000
 		tst.w	m40Split(a4)
 		beq.s	.no_m40
@@ -274,6 +281,12 @@ ppuMaskApply:
 ; -----------------------------------------------------------------
 
 wrPPU_Scroll:
+		if MMC5
+		tst.w	mmc5Split(a4)
+		beq.s	.no_mmc5
+		bsr.w	mmc5SplitLine
+.no_mmc5:
+		endif
 		if CODE_6000
 		tst.w	m40Split(a4)
 		beq.s	.no_m40
@@ -326,6 +339,32 @@ wrPPU_Scroll:
 		add.w	#$110,d4
 		move.w	d4,vdpScrlY(a4)
 		emuNext
+
+		if MMC5
+; ----------------------------------------------------------------
+; MMC5's IRQ handler (mmc5IrqCheck set mmc5Split): its $2000 write and
+; its first $2005 (the X) are on its line ($5203), however long the
+; code before them takes here: the frame's line count (ppuLine, from
+; vNmi) goes from there, as from sprite 0's hit (rdPPU_Status)
+; ----------------------------------------------------------------
+
+mmc5SplitLine:
+		move.l	d5,-(sp)
+		clr.w	mmc5Split(a4)
+		bsr.w	ppuLine
+		sub.w	mmc5IrqLine(a4),d5	; lines past its line
+		add.w	vNmi(a4),d5
+		bpl.s	.not_before
+		add.w	mdLines(a4),d5
+.not_before:
+		cmp.w	mdLines(a4),d5
+		bcs.s	.in_frame
+		sub.w	mdLines(a4),d5
+.in_frame:
+		move.w	d5,vNmi(a4)
+		move.l	(sp)+,d5
+		rts
+		endif
 
 		if CODE_6000
 ; ----------------------------------------------------------------
@@ -930,6 +969,9 @@ wrPPU_Data:
 		bcs.w	ppuChrRamWrite
 		cmpi.w	#$3F00,d4
 		bcc.s	.palette
+		if MMC5
+		bra.w	mmc5NtWrite		; (MMC5: into its page, emu/mmc5.asm)
+		endif
 		cmp.b	(a3,d4.w),d7		; unchanged: its cells already show it
 		bne.s	wrPPU_DataNt		; (VRAM is kept in step with the copy
 		emuNext		; from the start, see Fami_InitVideo)
@@ -963,6 +1005,9 @@ wrPPU_DataPal:
 		bra.w	ppuSetColor
 
 wrPPU_DataNt:
+		if MMC5
+		bra.w	mmc5NtWrite
+		endif
 		move.b	d7,(a3,d4.w)
 		move.w	ppuNtXor(a4),d5		; and the mirrored nametable's copy
 		eor.w	d4,d5
@@ -1645,11 +1690,14 @@ chrUpdate:
 		movem.l	d0-d3/d5-d7/a1-a3/a5,-(sp)
 		if MMC5
 		tst.w	chrDest(a4)		; MMC5: the BG's banks are their own
-		bpl.s	.both			; (chrBgSlotPtr), 1 KB each
-		move.w	d4,d5
-		rol.w	#6,d5
+		bpl.s	.both			; (chrBgSlotPtr; the set at tile $340,
+		move.w	d4,d5			; chrDest -2: chrTopSlotPtr), 1 KB
+		rol.w	#6,d5			; each
 		lsl.w	#2,d5
 		lea	chrBgSlotPtr(a4),a1
+		cmpi.w	#-2,chrDest(a4)
+		bne.s	.slot
+		lea	chrTopSlotPtr(a4),a1
 		bra.s	.slot
 .both:
 		endif
@@ -1680,6 +1728,9 @@ chrUpdate:
 		move.w	d4,d7
 		andi.w	#$FFF,d7
 		add.w	d7,d7
+		cmpi.w	#-2,chrDest(a4)
+		bne.s	.not_bg
+		addi.w	#$340*32,d7		; (the set at tile $340)
 		bra.s	.not_bg
 .dest_both:
 		endif
@@ -1709,8 +1760,11 @@ chrUpdate:
 		addq.w	#2,d1
 .key_kb:
 		if MMC5
-		tst.w	chrDest(a4)		; (the BG's alone: another switch)
-		bpl.s	.key_dest
+		tst.w	chrDest(a4)		; (the BG's alone: another switch;
+		bpl.s	.key_dest		; the set at $340's, another)
+		addq.w	#4,d1
+		cmpi.w	#-2,chrDest(a4)
+		bne.s	.key_dest
 		addq.w	#4,d1
 .key_dest:
 		endif
@@ -1750,10 +1804,17 @@ chrUpdate:
 		move.w	d1,(a3)+		; too many for it)
 		addq.w	#6,a3
 		move.l	a2,d2			; the IDs of the tiles there now
+		if MMC5
+		bne.s	.old_ids		; (MMC5: none yet, all of them new)
+		lea	(chrNoIds).l,a2
+		bra.s	.new_ids
+.old_ids:
+		endif
 		sub.l	emuChrRom(a4),d2	; (a2), and of the new ones (a1)
 		lsr.l	#3,d2
 		lea	(CHR_ID).l,a2
 		adda.l	d2,a2
+.new_ids:
 		move.l	d3,d2
 		lsr.l	#3,d2
 		lea	(CHR_ID).l,a1
@@ -1796,7 +1857,11 @@ chrUpdate:
 		subq.w	#1,d2
 		move.w	d2,10(a1)		; entries,
 		move.l	a0,(a1)			; and the new data last
+		if MMC5
+		bra.w	.done
+		else
 		bra.s	.done
+		endif
 
 	; tiles d1 to d2-1: their MD tiles queued
 .flush:
