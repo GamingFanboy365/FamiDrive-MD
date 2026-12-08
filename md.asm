@@ -398,6 +398,14 @@ mmc5ShowTop	ds.w 1			; the screen: the pages above the IRQ's line,
 mmc5ShowBot	ds.w 1			; and from it on (mmc5Cell)
 chrTopSlotPtr	ds.l 4			; the CHR-ROM data each 1 KB of the BG set at tile $340 shows (chrDest -2)
 mmc5LvY		ds.w 1			; the Y its handler's $2006 points the PPU at (0-479; -1: none)
+mmc5LvAt	ds.w 1			; and the line of the IRQ it came in (mmc5IrqAt then)
+mmc5IrqAt	ds.w 1			; the line of the IRQ last taken
+mmc5Irq2At	ds.w 1			; the second one's this frame (0: none)
+mmc5BgAt	ds.w 1			; the last one's this frame that set the BG's banks (0: none)
+mmc5BlkLine	ds.w 1			; the line from which the rows above the split are blank (0: none)
+mmc5TopBlk	ds.w 1			; the first of those rows shown blank (mmc5Cell; -1: none),
+mmc5TopBlkNew	ds.w 1			; and this frame's (mmc5Commit)
+mmc5IrqLeft	ds.w 1			; its IRQ was yet to come as the frame ended (mmc5IrqArm then)
 mmc5TopR0	ds.w 1			; the rows above the IRQ's line shown (plane A, rows 32 on):
 mmc5TopR1	ds.w 1			; first and last (last < first: none),
 mmc5TopNt	ds.w 1			; of nametables 0 and 1 (0) or 2 and 3 (2)
@@ -1091,6 +1099,8 @@ Fami_LoadRom:
 		move.w	#$FFFF,mmc5ShowBot(a3)		; NMI: mmc5Commit)
 		move.w	#-1,mmc5LvY(a3)
 		move.w	#-1,mmc5TopR1(a3)
+		move.w	#-1,mmc5TopBlk(a3)
+		move.w	#-1,mmc5TopBlkNew(a3)
 		endif
 		move.w	#1,cpuWram(a3)
 		lea	(RAM_Fami_WRAM).l,a5	; and PRG RAM, cleared
@@ -1573,6 +1583,7 @@ doVint:
 .no_m40:
 		endif
 		if MMC5
+		move.w	mmc5IrqArm(a4),mmc5IrqLeft(a4)	; (one yet to come: mmc5Commit)
 		tst.w	mmc5IrqOn(a4)			; (MMC5's IRQ: each frame while it's
 		beq.s	.no_mmc5			; on, at its line, mmc5IrqCheck,
 		move.w	#1,mmc5IrqArm(a4)		; from line 0: VBlank's 21 on)

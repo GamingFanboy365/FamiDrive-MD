@@ -172,14 +172,23 @@ finished in #1 to #6.
   interpreted instructions, so up to a loop's turn later than the
   interpreter takes it, and a status bar's bottom line or two can show the
   level's rows (or the other way round) in a few frames. Translated `$2007`
-  stores go by what the byte's page holds (`rcMmc5Nt`). Still to do: the
+  stores go by what the byte's page holds (`rcMmc5Nt`). In 1-02's stained
+  glass room and 2-01's clock tower it takes four IRQs a frame: the status
+  bar's, one that shows another page (black) from line 42, one whose
+  handler's `$2006` points the PPU at the level's rows, and one that sets
+  their banks. The split is at the last (`mmc5BgAt`), the level's scroll
+  from the `$2006` at its own IRQ's line (`mmc5LvAt`), and the rows from
+  the second's line to the split blank (`mmc5TopBlk`); a frame where one
+  of them hasn't come yet as it ends keeps the screen as it was
+  (`mmc5IrqLeft`). Still to do: the
   fourth and ninth stages crawl for a few seconds as they start,
   recompiled or not, drawing their screens again and again (`mmc5Redraw`,
   `mmc5Cell`); the recompiler reads some banks of data as code (about
   3,000 unofficial opcode warnings: it translates every bank pair at
-  $8000); its handlers' `$2006` writes
-  that move the level's rows (`mmc5Addr`) haven't been seen in a stage
-  yet, so are untried; more IRQs a frame with other effects (its opening's
+  $8000); interpreted, the level's rows under the status bar in 1-02's
+  stained glass room shift 4 pixels sideways in about one frame in 50
+  (recompiled, none in 200 frames); more IRQs a frame with other effects
+  (its opening's
   film frames, a chain of handlers 30-32, show some rows twice or with the
   wrong banks; a line-by-line wave at `$A501`); other PRG and CHR modes;
   its sound.

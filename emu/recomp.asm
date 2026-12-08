@@ -807,6 +807,7 @@ rcNmiDue:
 		move.w	#1,cpuModeIntDis(a4)
 		jmp	(rcVecIrqGo).l		; (its code, recomp6502.py)
 .nmi_go:
+		move.w	mmc5IrqArm(a4),mmc5IrqLeft(a4)	; (one yet to come: mmc5Commit)
 		tst.w	mmc5IrqOn(a4)		; the NMI: MMC5's IRQ is to come each
 		beq.s	.no_arm			; frame while it's on, at its line, from
 		move.w	#1,mmc5IrqArm(a4)	; line 0 (as doVint has it)
