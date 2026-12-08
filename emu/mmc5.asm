@@ -191,6 +191,11 @@ mmc5Cell:
 		add.w	d4,d4
 		andi.w	#$1FF,d0
 		or.w	d4,d0
+		cmp.w	mmc5TopBlk(a4),d1	; (blank from mmc5TopBlk: tile $300)
+		bcs.s	.not_blank
+		move.w	#$300,d5
+		bra.w	.cell
+.not_blank:
 		cmpi.w	#30,d1			; its nametable and row
 		bcs.s	.top_nt
 		subi.w	#30,d1
@@ -247,6 +252,7 @@ mmc5Cell:
 		ror.w	#3,d6
 		or.w	d6,d5
 		ori.w	#$8000,d5
+.cell:
 		move.w	d1,d4			; its VRAM: row * 128, + $40 for 1 and
 		lsl.w	#7,d4			; 3, plane A or B, + column * 2
 		move.w	d2,d6
@@ -338,12 +344,15 @@ mmc5RedrawTop:
 ; wrPPU_AddrPair): the Y it points the PPU at, from the IRQ's line on
 ; (mmc5LvY; a NES's scroll Y doesn't change in the frame, its $2006
 ; address does). Castlevania III's handler points it at the level's
-; rows below its status bar. The first one a frame.
+; rows below its status bar, from the line of the IRQ it's written in
+; (mmc5LvAt: in 1-02's stained glass room, the third of four a frame).
+; The first one a frame.
 ; ----------------------------------------------------------------
 
 mmc5Addr:
 		tst.w	mmc5LvY(a4)
 		bpl.s	.taken
+		move.w	mmc5IrqAt(a4),mmc5LvAt(a4)
 		movem.l	d4-d5,-(sp)
 		move.w	ppuAddrBase(a4),d4
 		move.w	d4,d5			; coarse Y * 8
@@ -373,6 +382,7 @@ MMC5_LATE	equ 2
 ; ----------------------------------------------------------------
 
 mmc5IrqSnap:
+		move.w	mmc5IrqLine(a4),mmc5IrqAt(a4)	; (each one's line: mmc5Addr)
 		tst.w	mmc5IrqTook(a4)
 		bne.s	.taken
 		move.w	mmc5IrqLine(a4),d5
@@ -381,8 +391,15 @@ mmc5IrqSnap:
 .line:
 		move.w	d5,mmc5IrqTook(a4)
 		move.w	#-1,mmc5LvY(a4)		; (its handler's $2006: mmc5Addr)
+		clr.w	mmc5Irq2At(a4)
+		clr.w	mmc5BgAt(a4)
 		move.w	mmc5NtMap(a4),mmc5TopMap(a4)
+		rts
 .taken:
+		tst.w	mmc5Irq2At(a4)		; (the next one's line)
+		bne.s	.later
+		move.w	mmc5IrqLine(a4),mmc5Irq2At(a4)
+.later:
 		rts
 
 ; ----------------------------------------------------------------
@@ -410,7 +427,16 @@ mmc5Commit:
 		cmpi.w	#8,d0
 		bne.s	.sprites
 		move.w	mmc5IrqTook(a4),d1	; d1: the IRQ's line (0: none)
-		bne.s	.bg_irq
+		beq.s	.bg_none
+		tst.w	mmc5IrqLeft(a4)		; but if one of its handlers set another
+		beq.s	.bg_irq			; for a line of this frame that didn't
+		move.w	mmc5IrqLine(a4),d4	; come (Castlevania III's 1-02 sets
+		beq.s	.bg_irq			; three, the game's CPU here slower),
+		cmpi.w	#240,d4			; as if none had (on a NES they come
+		bcc.s	.bg_irq			; every frame)
+		clr.w	mmc5IrqTook(a4)
+		moveq	#0,d1
+.bg_none:
 		tst.w	mmc5IrqOn(a4)		; (on, but it didn't come: the BG's
 		beq.s	.bg_merge		; banks as they were)
 		tst.w	mmc5IrqLine(a4)
@@ -455,13 +481,33 @@ mmc5Commit:
 		move.w	mmc5TopR0(a4),d6
 		move.w	mmc5TopR1(a4),d7
 		move.w	mmc5TopNt(a4),mmc5TopNtNew(a4)
+		move.w	mmc5TopBlk(a4),mmc5TopBlkNew(a4)
 		bra.w	.no_irq
 .split_off:
+		move.w	mmc5TopBlk(a4),mmc5TopBlkNew(a4)
 		clr.w	mmc5VsOn(a4)
 		clr.w	mmc5HintLine(a4)
 		bra.w	.no_irq
 .irq:
 		clr.w	mmc5IrqTook(a4)
+		clr.w	mmc5BlkLine(a4)
+		tst.w	mmc5LvY(a4)		; its handler's $2006 in a later IRQ
+		bmi.s	.at_first		; (Castlevania III's 1-02, the third of
+		move.w	mmc5LvAt(a4),d0		; four): the split there, or at a later
+		cmp.w	mmc5BgAt(a4),d0		; one that sets the BG's banks (the
+		bcc.s	.lv_at			; fourth), the rows above it the first
+		move.w	mmc5BgAt(a4),d0		; one's, but blank from the next one's
+.lv_at:						; line (the second, where it shows
+		cmp.w	d1,d0			; another page)
+		bls.s	.at_first
+		move.w	mmc5Irq2At(a4),d5
+		beq.s	.no_blank
+		cmp.w	d0,d5
+		bcc.s	.no_blank
+		move.w	d5,mmc5BlkLine(a4)
+.no_blank:
+		move.w	d0,d1
+.at_first:
 		move.w	mmc5TopMap(a4),d3
 		move.w	#-2,chrDest(a4)		; the BG's then (chrDest -2)
 		moveq	#0,d0
@@ -488,6 +534,23 @@ mmc5Commit:
 		move.w	d5,mmc5TopNtNew(a4)
 		move.w	d4,d6			; the rows: from Y's
 		subq.w	#8,d6
+		moveq	#-1,d5			; (blank from the row of the line from
+		move.w	mmc5BlkLine(a4),d0	; which they are, and the handler's
+		beq.s	.blank_set		; two: MMC5_LATE)
+		add.w	d6,d0
+		addq.w	#MMC5_LATE,d0
+		cmpi.w	#240,d0
+		bcs.s	.blank_y0
+		subi.w	#240,d0
+		lsr.w	#3,d0
+		addi.w	#30,d0
+		bra.s	.blank_row
+.blank_y0:
+		lsr.w	#3,d0
+.blank_row:
+		move.w	d0,d5
+.blank_set:
+		move.w	d5,mmc5TopBlkNew(a4)
 		move.w	d6,d7			; to the line's, and the handler's two
 		add.w	d1,d7			; (MMC5_LATE), on into the nametables
 		addi.w	#MMC5_LATE-1,d7		; below from row 30 (mmc5Cell)
@@ -515,21 +578,20 @@ mmc5Commit:
 		move.l	vdpScrlY(a4),mmc5VsLv(a4)	; from the line: the frame's Y
 		move.w	mmc5LvY(a4),d0
 		bmi.s	.lv_done
-		sub.w	d1,d0			; or the Y the line shows (from the
-		subq.w	#MMC5_LATE,d0		; handler's: MMC5_LATE), less the line:
-		bpl.s	.lv_pos			; as a scroll from the top
-		addi.w	#480,d0
-.lv_pos:
-		addq.w	#8,d0
-		cmpi.w	#240+8,d0
-		bcc.s	.lv_nt1
-		move.w	d0,mmc5VsLv(a4)		; (nametable Y 0: plane A's)
-		addi.w	#$110,d0
+		cmpi.w	#240,d0			; or the Y the line shows: in its
+		bcs.s	.lv_nt			; nametable Y's plane (as one of the
+		subi.w	#240,d0			; frame's, the other's 240 lines on)
+.lv_nt:
+		sub.w	mmc5LvAt(a4),d0		; less the line, as a scroll from the
+		addq.w	#8-(MMC5_LATE-1),d0	; top (the $2006 write moves the PPU
+		cmpi.w	#240,mmc5LvY(a4)	; in the line it's written in,
+		bcc.s	.lv_nt1			; MMC5_LATE - 1, and it steps Y at
+		move.w	d0,mmc5VsLv(a4)		; that line's end)
+		addi.w	#$110,d0		; (nametable Y 0: plane A's)
 		move.w	d0,mmc5VsLv+2(a4)
 		bra.s	.lv_done
 .lv_nt1:
-		subi.w	#240,d0			; (nametable Y 1: plane B's)
-		move.w	d0,mmc5VsLv+2(a4)
+		move.w	d0,mmc5VsLv+2(a4)	; (nametable Y 1: plane B's)
 		addi.w	#$110,d0
 		move.w	d0,mmc5VsLv(a4)
 .lv_done:
@@ -559,9 +621,13 @@ mmc5Commit:
 		bne.s	.redraw
 		move.w	mmc5TopNtNew(a4),d0
 		cmp.w	mmc5TopNt(a4),d0
+		bne.s	.redraw
+		move.w	mmc5TopBlkNew(a4),d0
+		cmp.w	mmc5TopBlk(a4),d0
 		beq.s	.done
 .redraw:
 		move.w	d3,mmc5ShowTop(a4)
+		move.w	mmc5TopBlkNew(a4),mmc5TopBlk(a4)
 		move.w	d6,mmc5TopR0(a4)
 		move.w	d7,mmc5TopR1(a4)
 		move.w	mmc5TopNtNew(a4),mmc5TopNt(a4)

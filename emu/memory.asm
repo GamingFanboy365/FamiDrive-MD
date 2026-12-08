@@ -786,6 +786,7 @@ mmc5WrChr:
 		lea	mmc5IrqBg(a4),a5
 		move.b	d7,(a5,d5.w)
 		bset	d5,mmc5IrqBgMask+1(a4)
+		move.w	mmc5IrqAt(a4),mmc5BgAt(a4)	; (in the IRQ at this line)
 		emuNext
 .regs:
 		lea	mmc5ChrRegs(a4),a5	; (on screen as the frame ends:
